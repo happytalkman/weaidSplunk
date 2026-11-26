@@ -1,0 +1,130 @@
+# Voice-First Splunk-Like Log Analysis Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Add local-first, voice-driven log search and LLM interpretation to JARVIS, with optional Splunk search and forwarding.
+
+**Architecture:** Record structured app events in a local SQLite store and expose bounded search/aggregation actions through the existing Gemini Live action-discovery flow. When configured, a Splunk adapter searches remote data; forwarding starts only after explicit user opt-in and never makes local logging depend on network availability.
+
+**Tech Stack:** Python, SQLite (`sqlite3`), existing asyncio/Gemini Live action loader, Splunk HEC for event forwarding, Splunk REST search API.
+
+**Spec:** `docs/superpowers/specs/2026-11-26-voice-splunk-logs-design.md`
+
+## Global Constraints
+
+- Do not persist raw microphone audio, full conversation transcripts, full action arguments, or secrets in event logs; keep Splunk credentials in the existing secure settings mechanism, not in event data or model-visible results.
+- Record system metrics only when the existing status action is invoked; do not start continuous sampling.
+- Make local logs usable without Splunk; local SQLite remains the durable source of truth.
+- Require an explicit user action before forwarding events to Splunk.
+- Search both local and Splunk sources by default when configured, label each source, and return local partial results if Splunk is unavailable.
+- Use typed tool arguments and bounded, parameterized searches; never execute model-generated SQL or SPL.
+- Use a proposed 30-day local retention default and provide a way to inspect recent logs and clear local data.
+- Distinguish recorded facts from LLM interpretation and state the time range and source scope used.
+
+## Review Focus
+
+- Search text containing SQL metacharacters must be treated as data, not executable SQL; pin this in `test_search_text_is_parameterized`.
+- Empty and oversized result sets must stay bounded and clearly reported; pin this in `test_search_caps_limit` and `test_empty_search_returns_no_matches`.
+- Malformed or out-of-range voice tool arguments must not cause unbounded queries; pin this in `test_search_logs_rejects_invalid_time_range_and_limit`.
+- Splunk outages must preserve local results and report the remote failure; pin this in `test_search_returns_local_results_when_splunk_is_unavailable`.
+- Sensitive conversation and action inputs must not be persisted or forwarded; pin this in `test_event_capture_omits_transcript_and_raw_tool_arguments`.
+
+---
+
+### Task 1: Create the local structured event store
+
+**Files:**
+- Create: `core/log_store.py`
+- Create: `tests/__init__.py`
+- Test: `tests/test_log_store.py`
+
+**Interfaces:**
+- Produces: `LogEvent` dataclass with `timestamp`, `category`, `event_name`, `source`, `severity`, `message`, JSON-serializable `metadata`, and optional trailing `id: int | None = None`.
+- Produces: `LogStore(path: Path)` with `add_event(event: LogEvent) -> int`, `search_events(*, start_time: datetime | None, end_time: datetime | None, category: str | None, severity: str | None, text: str | None, limit: int = 200) -> list[LogEvent]`, `clear_events() -> int`, and `prune_before(cutoff: datetime) -> int`.
+- Persistence: create the schema on first use; store metadata as JSON; use parameterized SQL for every filter and text search.
+
+- [ ] **Step 1: Write focused failing tests** named `test_event_round_trip_json_metadata`, `test_search_filters_by_category_and_time`, `test_search_text_is_parameterized`, `test_search_caps_limit`, `test_clear_events_removes_local_rows`, `test_prune_before_keeps_newer_events`, and `test_database_file_is_released_after_operation`.
+- [ ] **Step 2: Run `python -m unittest tests.test_log_store -v`** and confirm the new tests fail because `LogStore` is not implemented.
+- [ ] **Step 3: Implement `LogEvent` and `LogStore` in `core/log_store.py`** using the Python standard-library `sqlite3` module and a bounded maximum result count of 200.
+- [ ] **Step 4: Run `python -m unittest tests.test_log_store -v`** and confirm all store tests pass.
+- [ ] **Step 5: Commit** as `feat: add local structured log store`.
+
+### Task 2: Capture approved JARVIS event categories
+
+**Files:**
+- Create: `core/log_capture.py`
+- Modify: `main.py`
+- Modify: `actions/background_monitor.py`
+- Test: `tests/test_log_capture.py`
+
+**Interfaces:**
+- Consumes: `LogEvent` and `LogStore.add_event` from Task 1.
+- Produces: `capture_session_summary(store: LogStore, summary: str, *, session_id: str | None) -> int`, `capture_tool_event(store: LogStore, *, name: str, outcome: str, duration_ms: int) -> int`, `capture_system_status(store: LogStore, metrics: Mapping[str, object]) -> int`, and `capture_monitor_event(store: LogStore, *, topic: str, action: str, outcome: str) -> int` in `core/log_capture.py`.
+- Conversation events contain generated session summary and session metadata only. Tool events contain tool name, outcome, and timing, not argument values. System status events are recorded only when status is requested. Background-monitor events contain topic/action/outcome, not secrets.
+
+- [ ] **Step 1: Write failing tests** named `test_event_capture_omits_transcript_and_raw_tool_arguments`, `test_system_status_is_logged_only_when_requested`, and `test_background_monitor_result_is_logged`.
+- [ ] **Step 2: Run `python -m unittest tests.test_log_capture -v`** and confirm the event-capture tests fail.
+- [ ] **Step 3: Add capture calls at the existing session-summary, tool-result, system-status, and monitor-result boundaries** in the listed files; keep database work off the live voice loop where it may block.
+- [ ] **Step 4: Run `python -m unittest tests.test_log_capture -v`** and verify stored events contain only the approved fields.
+- [ ] **Step 5: Commit** as `feat: capture assistant activity logs`.
+
+### Task 3: Add bounded voice search and analysis actions
+
+**Files:**
+- Create: `actions/log_analytics.py`
+- Test: `tests/test_log_analytics.py`
+
+**Interfaces:**
+- Consumes: `LogStore.search_events` from Task 1 and the repository's existing auto-discovered action contract.
+- Produces: `search_logs(start_time: str | None = None, end_time: str | None = None, category: str | None = None, severity: str | None = None, text: str | None = None, limit: int = 50) -> dict[str, object]` and `summarize_logs(start_time: str | None = None, end_time: str | None = None, category: str | None = None, severity: str | None = None, text: str | None = None) -> dict[str, object]`.
+- Results include the applied time range, source, matching event evidence, and aggregate counts. No-match responses say so explicitly.
+
+- [ ] **Step 1: Write failing tests** named `test_search_logs_uses_validated_filters`, `test_search_logs_rejects_invalid_time_range_and_limit`, and `test_empty_search_returns_no_matches`.
+- [ ] **Step 2: Run `python -m unittest tests.test_log_analytics -v`** and confirm the actions are unavailable or fail validation.
+- [ ] **Step 3: Implement `search_logs` and `summarize_logs` in `actions/log_analytics.py`** following the current action discovery/handler contract and passing only validated typed arguments to `LogStore`.
+- [ ] **Step 4: Run `python -m unittest tests.test_log_analytics -v`** and verify results are bounded and carry evidence plus scope.
+- [ ] **Step 5: Commit** as `feat: add voice log search actions`.
+
+### Task 4: Add optional Splunk configuration, search, and forwarding
+
+**Files:**
+- Create: `core/splunk_client.py`
+- Modify: `core/log_store.py`
+- Modify: `memory/config_manager.py`
+- Modify: `ui.py`
+- Modify: `actions/log_analytics.py`
+- Test: `tests/test_splunk_client.py`
+
+**Interfaces:**
+- Produces: `SplunkConfig(base_url: str, hec_url: str, token_secret_ref: str, index: str, forwarding_enabled: bool)`; never return credential material to an action result.
+- Produces: `SplunkClient.search_events(*, start_time: datetime, end_time: datetime, category: str | None, text: str | None, limit: int) -> list[LogEvent]` using the supported REST search API and `SplunkClient.forward_event(event: LogEvent) -> None` using HEC.
+- Produces: `LogStore.list_pending_forward_events(*, now: datetime, limit: int = 100) -> list[tuple[LogEvent, int]]`, `mark_forwarded(event_id: int) -> None`, and `mark_forward_retry(event_id: int, *, retry_at: datetime, error_code: str) -> None`. The integer is the attempt count. Retry state stays local; stop retrying after 5 attempts and retain the original local event.
+- Searches query both local and Splunk sources when configured. On remote failure, return local results with a visible partial-results warning.
+
+- [ ] **Step 1: Write failing tests** named `test_config_rejects_invalid_endpoint`, `test_secret_is_not_serialized_or_returned`, `test_hec_payload_uses_structured_event`, `test_rest_search_parses_source_labelled_events`, `test_forwarding_requires_explicit_opt_in`, `test_retry_stops_after_five_attempts`, and `test_search_returns_local_results_when_splunk_is_unavailable`.
+- [ ] **Step 2: Run `python -m unittest tests.test_splunk_client -v`** and confirm the adapter tests fail before implementation.
+- [ ] **Step 3: Implement `SplunkClient` and configuration** using mocked HTTP responses in tests; leave live Splunk validation explicitly pending until a server is configured.
+- [ ] **Step 4: Add the durable forwarding outbox to `core/log_store.py`**; queue only events captured after forwarding is enabled, fetch at most 100 per batch, retry each event up to 5 times with backoff, retain all local events after delivery or failure, and do not send queued events while forwarding is disabled.
+- [ ] **Step 5: Combine source-labelled local and remote results in the log actions** without hiding partial failures; do not backfill older local events to Splunk automatically.
+- [ ] **Step 6: Run `python -m unittest tests.test_splunk_client tests.test_log_analytics -v`** and verify success, partial failure, and credential redaction cases.
+- [ ] **Step 7: Commit** as `feat: add optional Splunk connector`.
+
+### Task 5: Expose log inspection, retention, and deletion
+
+**Files:**
+- Modify: `actions/log_analytics.py`
+- Modify: `ui.py`
+- Test: `tests/test_log_ui.py`
+- Modify: the repository's user-facing feature documentation, following its existing location and format.
+
+**Interfaces:**
+- Consumes: the event/search results and source labels from Tasks 1, 3, and 4.
+- Produces: a recent-log view in the existing content surface, clear-local-log action, and 30-day default pruning behavior with visible retention information.
+- Local log deletion does not change remote Splunk data; explain this distinction before confirmation.
+
+- [ ] **Step 1: Write failing tests** named `test_recent_logs_show_scope_and_source`, `test_clear_logs_requires_confirmation_and_only_clears_local_data`, and `test_retention_prunes_only_events_older_than_30_days`.
+- [ ] **Step 2: Run `python -m unittest tests.test_log_ui -v`** and confirm the new log-inspection behavior is not present.
+- [ ] **Step 3: Display recent query evidence and aggregates through the existing content surface** and add a confirmation-gated local clear action.
+- [ ] **Step 4: Apply the 30-day default retention policy** without deleting newer events or remote Splunk data; document the behavior and clear controls.
+- [ ] **Step 5: Run `python -m unittest tests.test_log_ui -v`**, then `python -m unittest discover -s tests -v` for the complete test suite.
+- [ ] **Step 6: Commit** as `feat: expose log explorer and retention controls`.
