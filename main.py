@@ -40,6 +40,7 @@ import threading
 import time
 import json
 import sys
+import sqlite3
 import traceback
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +76,10 @@ from core.plugin_loader        import discover_plugins
 from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
+from core.log_capture          import (
+    capture_session_summary, capture_system_status, capture_tool_event,
+    get_default_log_store,
+)
 from core.action_loader        import discover_actions
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -831,6 +836,13 @@ class JarvisLive:
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
+                if isinstance(r, dict):
+                    try:
+                        await asyncio.to_thread(
+                            lambda: capture_system_status(get_default_log_store(), r)
+                        )
+                    except (OSError, sqlite3.Error, TypeError) as e:
+                        self.ui.write_log(f"SYS: System status log capture failed: {e}")
 
             elif name == "manage_monitor":
                 action = args.get("action", "").lower().strip()
@@ -1112,7 +1124,29 @@ class JarvisLive:
                         fn_responses = []
                         for fc in response.tool_call.function_calls:
                             print(f"[JARVIS] 📞 {fc.name}")
+                            _tool_started = time.perf_counter()
                             fr = await self._execute_tool(fc)
+                            _response = getattr(fr, "response", {})
+                            _tool_result = (
+                                _response.get("result", "")
+                                if isinstance(_response, dict) else ""
+                            )
+                            _outcome = (
+                                "failure"
+                                if str(_tool_result).startswith((f"Tool '{fc.name}' failed:", "Unknown tool:"))
+                                else "success"
+                            )
+                            try:
+                                await asyncio.to_thread(
+                                    lambda: capture_tool_event(
+                                        get_default_log_store(),
+                                        name=fc.name,
+                                        outcome=_outcome,
+                                        duration_ms=int((time.perf_counter() - _tool_started) * 1000),
+                                    )
+                                )
+                            except (OSError, sqlite3.Error, TypeError) as e:
+                                self.ui.write_log(f"SYS: Tool log capture failed: {e}")
                             fn_responses.append(fr)
                         await self.session.send_tool_response(
                             function_responses=fn_responses
@@ -1360,6 +1394,14 @@ class JarvisLive:
             summary = (resp.text or "").strip()
             if summary:
                 save_session_summary(summary, lang)
+                try:
+                    await asyncio.to_thread(
+                        lambda: capture_session_summary(
+                            get_default_log_store(), summary, session_id=None
+                        )
+                    )
+                except (OSError, sqlite3.Error, TypeError) as e:
+                    self.ui.write_log(f"SYS: Session summary log capture failed: {e}")
         except Exception as e:
             print(f"[Memory] ⚠️ Session summary failed: {e}")
 

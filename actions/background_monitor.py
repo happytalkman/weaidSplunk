@@ -6,8 +6,23 @@ No crypto, no finance, no uninvited tracking.
 import hashlib
 import json
 import re
+import sqlite3
 from datetime import datetime
 from pathlib import Path
+
+from core.log_capture import capture_monitor_event, get_default_log_store
+
+
+def _record_monitor_event(topic: str, action: str, outcome: str) -> None:
+    try:
+        capture_monitor_event(
+            get_default_log_store(),
+            topic=topic,
+            action=action,
+            outcome=outcome,
+        )
+    except (OSError, sqlite3.Error, TypeError) as exc:
+        print(f"[Monitor] ⚠️ Log capture failed for '{topic}': {exc}")
 
 
 # ── Blocked categories (never monitor regardless of what user says) ────────────
@@ -73,6 +88,7 @@ def add_monitor(topic: str) -> str:
         "last_hash":  "",
     }
     _save(monitors)
+    _record_monitor_event(topic, "add", "added")
     print(f"[Monitor] ➕ Added: {topic}")
     return f"Now monitoring: {topic}"
 
@@ -85,12 +101,14 @@ def remove_monitor(topic: str) -> str:
     if slug in monitors:
         label = monitors.pop(slug)["topic"]
         _save(monitors)
+        _record_monitor_event(label, "remove", "removed")
         return f"Stopped monitoring: {label}"
     # partial match fallback
     for key, val in list(monitors.items()):
         if topic in val.get("topic", "").lower():
             label = monitors.pop(key)["topic"]
             _save(monitors)
+            _record_monitor_event(label, "remove", "removed")
             return f"Stopped monitoring: {label}"
     return f"Not found in monitored topics: {topic}"
 
@@ -124,11 +142,13 @@ def check_all() -> list[str]:
             if not results:
                 monitors[slug]["last_check"] = today
                 changed = True
+                _record_monitor_event(topic, "check", "no_results")
                 continue
 
             top   = results[0]
             title = top.get("title", "").strip()
             if not title:
+                _record_monitor_event(topic, "check", "empty_headline")
                 continue
 
             h = _title_hash(title)
@@ -136,6 +156,7 @@ def check_all() -> list[str]:
             changed = True
 
             if h == data.get("last_hash"):
+                _record_monitor_event(topic, "check", "unchanged")
                 continue                 # same headline as last check — no alert
 
             monitors[slug]["last_hash"] = h
@@ -148,10 +169,12 @@ def check_all() -> list[str]:
             if source:
                 parts.append(f"Source: {source}")
             alerts.append("\n".join(parts))
+            _record_monitor_event(topic, "check", "new_alert")
             print(f"[Monitor] 🔔 New headline for '{topic}': {title[:60]}")
 
         except Exception as e:
             print(f"[Monitor] ⚠️ Check failed for '{topic}': {e}")
+            _record_monitor_event(topic, "check", "failed")
 
     if changed:
         _save(monitors)

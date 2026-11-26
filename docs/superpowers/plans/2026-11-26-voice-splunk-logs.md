@@ -59,10 +59,10 @@
 
 **Interfaces:**
 - Consumes: `LogEvent` and `LogStore.add_event` from Task 1.
-- Produces: `capture_session_summary(store: LogStore, summary: str, *, session_id: str | None) -> int`, `capture_tool_event(store: LogStore, *, name: str, outcome: str, duration_ms: int) -> int`, `capture_system_status(store: LogStore, metrics: Mapping[str, object]) -> int`, and `capture_monitor_event(store: LogStore, *, topic: str, action: str, outcome: str) -> int` in `core/log_capture.py`.
+- Produces: `get_default_log_store() -> LogStore`, creating the SQLite file as `MEMORY_PATH.with_name("logs.sqlite3")`; `capture_session_summary(store: LogStore, summary: str, *, session_id: str | None) -> int`, `capture_tool_event(store: LogStore, *, name: str, outcome: str, duration_ms: int) -> int`, `capture_system_status(store: LogStore, metrics: Mapping[str, object]) -> int`, and `capture_monitor_event(store: LogStore, *, topic: str, action: str, outcome: str) -> int` in `core/log_capture.py`.
 - Conversation events contain generated session summary and session metadata only. Tool events contain tool name, outcome, and timing, not argument values. System status events are recorded only when status is requested. Background-monitor events contain topic/action/outcome, not secrets.
 
-- [ ] **Step 1: Write failing tests** named `test_event_capture_omits_transcript_and_raw_tool_arguments`, `test_system_status_is_logged_only_when_requested`, and `test_background_monitor_result_is_logged`.
+- [ ] **Step 1: Write failing tests** named `test_default_store_uses_memory_directory`, `test_event_capture_omits_transcript_and_raw_tool_arguments`, `test_system_status_snapshot_is_stored`, and `test_background_monitor_result_is_logged`.
 - [ ] **Step 2: Run `python -m unittest tests.test_log_capture -v`** and confirm the event-capture tests fail.
 - [ ] **Step 3: Add capture calls at the existing session-summary, tool-result, system-status, and monitor-result boundaries** in the listed files; keep database work off the live voice loop where it may block.
 - [ ] **Step 4: Run `python -m unittest tests.test_log_capture -v`** and verify stored events contain only the approved fields.
