@@ -5,6 +5,7 @@ import math
 import os
 import platform
 import random
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -3771,6 +3772,14 @@ class MainWindow(QMainWindow):
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
 
+        logs_btn = QPushButton("▤  LOCAL LOGS")
+        logs_btn.setFixedHeight(26)
+        logs_btn.setFont(QFont("Courier New", 7))
+        logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        logs_btn.setStyleSheet(_BTN_STYLE_DIM)
+        logs_btn.clicked.connect(self._show_recent_logs)
+        lay.addWidget(logs_btn)
+
         plugin_btn = QPushButton("🧩  PLUGINS")
         plugin_btn.setFixedHeight(26)
         plugin_btn.setFont(QFont("Courier New", 7))
@@ -3878,6 +3887,21 @@ class MainWindow(QMainWindow):
         self._content_ts_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         hdr.addWidget(self._content_ts_lbl)
 
+        self._content_clear_btn = QPushButton("CLEAR LOCAL")
+        self._content_clear_btn.setFont(QFont("Courier New", 7))
+        self._content_clear_btn.setFixedHeight(18)
+        self._content_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._content_clear_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent; color: {C.TEXT_DIM};
+                border: 1px solid {C.BORDER}; border-radius: 2px; padding: 0 5px;
+            }}
+            QPushButton:hover {{ color: #ff6b6b; border-color: #ff6b6b; }}
+        """)
+        self._content_clear_btn.clicked.connect(self._request_clear_local_logs)
+        self._content_clear_btn.hide()
+        hdr.addWidget(self._content_clear_btn)
+
         dismiss = QPushButton("DISMISS  ✕")
         dismiss.setFont(QFont("Courier New", 7))
         dismiss.setFixedHeight(18)
@@ -3934,6 +3958,7 @@ class MainWindow(QMainWindow):
         self._content_title_lbl.setText(title.upper()[:48])
         self._content_ts_lbl.setText(_time.strftime("%H:%M:%S"))
         self._content_display.setPlainText(text)
+        self._content_clear_btn.setVisible(title.casefold() == "local logs")
         self._content_display.moveCursor(
             self._content_display.textCursor().MoveOperation.Start
         )
@@ -4349,6 +4374,45 @@ class MainWindow(QMainWindow):
         ov = MemoryOverlay(parent=self.centralWidget())
         self._centre_overlay(ov)
         self._memory_overlay = ov
+
+    def _show_recent_logs(self):
+        def load():
+            try:
+                from core.log_capture import get_default_log_store
+                from core.log_ui import build_recent_log_report, format_recent_log_report
+
+                report = build_recent_log_report(get_default_log_store())
+                text = format_recent_log_report(report)
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                text = f"Local log view failed ({type(exc).__name__}): {exc}"
+            self._content_sig.emit("LOCAL LOGS", text[:4000])
+
+        threading.Thread(target=load, daemon=True, name="local-log-view").start()
+
+    def _request_clear_local_logs(self):
+        from core.log_capture import get_default_log_store
+        from core.log_ui import (
+            build_recent_log_report,
+            format_recent_log_report,
+            request_clear_local_logs,
+        )
+
+        def refresh(removed: int):
+            report = build_recent_log_report(get_default_log_store())
+            self._content_sig.emit(
+                "LOCAL LOGS",
+                format_recent_log_report(report)[:4000],
+            )
+            self._log_sig.emit(
+                f"SYS: Cleared {removed} local log event(s); remote Splunk data is unchanged."
+            )
+
+        result = request_clear_local_logs(
+            get_default_log_store(),
+            on_cleared=refresh,
+        )
+        if not result.startswith("[CONFIRMATION_PENDING]"):
+            self._log_sig.emit(f"SYS: {result}")
 
     # ── Irreversible-action confirmation ─────────────────────────────────────
 

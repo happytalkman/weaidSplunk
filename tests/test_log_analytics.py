@@ -66,6 +66,37 @@ class LogAnalyticsTests(unittest.TestCase):
         self.assertEqual(len(result["results"]), 1)
         self.assertEqual(result["results"][0]["message"], "matching event")
 
+    def test_search_scope_reports_local_and_configured_splunk_sources(self):
+        remote_client = unittest.mock.Mock()
+        remote_client.search_events.return_value = []
+        with (
+            patch("actions.search_logs.get_default_log_store", return_value=self.store),
+            patch("actions.search_logs.get_splunk_config", return_value=object()),
+            patch("actions.search_logs.SplunkClient", return_value=remote_client),
+        ):
+            result = json.loads(self.search_logs({}))
+
+        self.assertEqual(result["scope"]["sources"], ["local", "splunk"])
+
+    def test_summary_scope_reports_local_and_configured_splunk_sources(self):
+        remote_client = unittest.mock.Mock()
+        remote_client.aggregate_events.return_value = {
+            "total_events": 0,
+            "by_category": {},
+            "by_severity": {},
+            "by_event_name": {},
+            "first_timestamp": None,
+            "last_timestamp": None,
+        }
+        with (
+            patch("actions.summarize_logs.get_default_log_store", return_value=self.store),
+            patch("actions.summarize_logs.get_splunk_config", return_value=object()),
+            patch("actions.summarize_logs.SplunkClient", return_value=remote_client),
+        ):
+            result = json.loads(self.summarize_logs({}))
+
+        self.assertEqual(result["scope"]["sources"], ["local", "splunk"])
+
     def test_search_logs_rejects_invalid_time_range_and_limit(self):
         invalid_range = json.loads(
             self.search(

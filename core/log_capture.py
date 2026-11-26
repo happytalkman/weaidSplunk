@@ -6,16 +6,12 @@ from core.log_store import LogEvent, LogStore
 
 
 def _add_event(store: LogStore, event: LogEvent) -> int:
-    from core.splunk_client import get_splunk_config
+    from memory.config_manager import get_splunk_config
 
-    try:
-        config = get_splunk_config()
-    except ValueError as exc:
-        print(f"[Splunk] Invalid configuration; keeping event local: {exc}")
-        config = None
+    config = get_splunk_config()
     return store.add_event(
         event,
-        queue_for_forwarding=bool(config and config.forwarding_enabled),
+        queue_for_forwarding=config.get("forwarding_enabled") is True,
     )
 
 
@@ -23,7 +19,11 @@ def _add_event(store: LogStore, event: LogEvent) -> int:
 def get_default_log_store() -> LogStore:
     from memory.memory_manager import MEMORY_PATH
 
-    return LogStore(MEMORY_PATH.with_name("logs.sqlite3"))
+    store = LogStore(MEMORY_PATH.with_name("logs.sqlite3"))
+    from core.log_ui import prune_expired_events
+
+    prune_expired_events(store)
+    return store
 
 
 def capture_session_summary(

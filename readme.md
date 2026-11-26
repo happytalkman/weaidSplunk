@@ -65,6 +65,8 @@ It's not just an assistant — it's an extension of your digital life.
 | ⚡ Auto-Start on Boot | Registers with the OS startup system (registry / LaunchAgent / .desktop) |
 | 📋 Clipboard Intelligence | Copy any text → floating panel with Translate / Summarise / Explain / Fix |
 | 🪪 Assistant Customization | Change the assistant name, your name, voice, and colour from the UI — takes effect immediately |
+| 📊 Local Log Analysis | Search and summarize conversation, tool, system-status and monitor events; inspect recent local evidence and retention |
+| 🔗 Optional Splunk | Search a configured Splunk index alongside local logs; explicitly opt in to forwarding new events |
 
 ---
 
@@ -143,6 +145,38 @@ if action in _DANGEROUS_ACTIONS:            # {"restart", "shutdown"}
 The token is now issued by the interface. Shutdown, restart and WiFi put a banner on the HUD and **return immediately**; the action runs only if you press CONFIRM. Nothing blocks — JARVIS keeps talking while the banner is up — so this is **cheaper than the old gate**, which burned two tool round trips on every power command.
 
 > The split between the two mechanisms is about reversibility, not about how alarming a word sounds. Anything undoable is done at once; only the genuinely irreversible asks. An assistant that checks with you before turning the volume down is one you stop talking to.
+
+### 📊 Local log analysis and optional Splunk
+
+JARVIS stores structured summaries and metadata for voice sessions, tool
+execution, requested system-status snapshots, and background-monitor results in
+a local SQLite database. Ask JARVIS to search or summarize its activity logs;
+the content panel shows the applied scope and source-labelled evidence. The
+**⚙ → LOCAL LOGS** panel shows recent local events, aggregate counts, retention,
+and pending/failed forwarding status.
+
+Local logs are retained for **30 days** and older events are pruned on startup
+and daily. **CLEAR LOCAL** asks for an on-screen confirmation and removes local
+events plus unsent forwarding state. It does not delete or change events already
+sent to remote Splunk.
+
+Splunk is optional. Configure the REST management URL, HEC event endpoint, and
+index under **⚙ → PLUGIN / SPLUNK SETTINGS**. Credentials are not stored in the
+app's configuration file: set the named environment variable before launching
+JARVIS, with a JSON value containing separate REST and HEC tokens:
+
+```json
+{"search_token":"<Splunk REST token>","hec_token":"<Splunk HEC token>"}
+```
+
+The credential reference uses the `env:VARIABLE_NAME` form (default:
+`env:JARVIS_SPLUNK_CREDENTIALS`). Searches include both local and Splunk results
+when the connection is configured; if Splunk is unavailable, the response
+retains local results and displays a partial-results warning. Event forwarding
+is **off by default**; enable the forwarding toggle and save to send only new
+events. Existing local events are never backfilled. The app keeps its local
+copy after forwarding. A live Splunk connection has not been validated because
+no Splunk server is configured in this environment.
 
 ### 🎧 It finally asks which microphone
 

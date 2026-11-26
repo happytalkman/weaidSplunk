@@ -122,17 +122,20 @@
 - Modify: `actions/search_logs.py`
 - Modify: `actions/summarize_logs.py`
 - Modify: `ui.py`
+- Create: `core/log_ui.py`
+- Modify: `core/log_capture.py`
+- Modify: `main.py`
 - Test: `tests/test_log_ui.py`
-- Modify: the repository's user-facing feature documentation, following its existing location and format.
+- Modify: `readme.md`
 
 **Interfaces:**
 - Consumes: the event/search results and source labels from Tasks 1, 3, and 4.
 - Produces: a recent-log view in the existing content surface, clear-local-log action, and 30-day default pruning behavior with visible retention information.
 - Local log deletion does not change remote Splunk data; explain this distinction before confirmation.
 
-- [ ] **Step 1: Write failing tests** named `test_recent_logs_show_scope_and_source`, `test_clear_logs_requires_confirmation_and_only_clears_local_data`, and `test_retention_prunes_only_events_older_than_30_days`.
-- [ ] **Step 2: Run `python -m unittest tests.test_log_ui -v`** and confirm the new log-inspection behavior is not present.
-- [ ] **Step 3: Display recent query evidence and aggregates through the existing content surface** and add a confirmation-gated local clear action.
-- [ ] **Step 4: Apply the 30-day default retention policy** without deleting newer events or remote Splunk data; document the behavior and clear controls.
-- [ ] **Step 5: Run `python -m unittest tests.test_log_ui -v`**, then `python -m unittest discover -s tests -v` for the complete test suite.
-- [ ] **Step 6: Commit** as `feat: expose log explorer and retention controls`.
+- [x] **Step 1: Write failing tests** named `test_recent_logs_show_scope_and_source`, `test_clear_logs_requires_confirmation_and_only_clears_local_data`, `test_retention_prunes_only_events_older_than_30_days`, `test_recent_log_content_fits_the_content_panel_limit`, `test_log_action_content_keeps_scope_source_and_partial_warning`, `test_search_scope_reports_local_and_configured_splunk_sources`, and `test_summary_scope_reports_local_and_configured_splunk_sources`.
+- [x] **Step 2: Run `python -m unittest tests.test_log_ui -v`** and confirm the new log-inspection behavior is not present.
+- [x] **Step 3: Display recent query evidence and aggregates through the existing content surface** and add a confirmation-gated local clear action.
+- [x] **Step 4: Apply the 30-day default retention policy** without deleting newer events or remote Splunk data; document the behavior and clear controls.
+- [x] **Step 5: Run `python -m unittest tests.test_log_ui -v`**, then `python -m unittest discover -s tests -v` for the complete test suite.
+- [x] **Step 6: Commit** as `feat: expose log explorer and retention controls`.

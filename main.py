@@ -81,6 +81,7 @@ from core.log_capture          import (
     get_default_log_store,
 )
 from core.splunk_client        import get_splunk_config, process_forward_queue
+from core.log_ui               import format_log_action_result, prune_expired_events
 from core.action_loader        import discover_actions
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -891,6 +892,11 @@ class JarvisLive:
                     _query = args.get("query") or ", ".join(args.get("items", []))
                     _label = f"{_mode.upper()} — {_query[:38]}" if _query else _mode.upper()
                     self.ui.show_content(_label, r)
+                elif name in {"search_logs", "summarize_logs"} and r:
+                    self.ui.show_content(
+                        "LOG SEARCH" if name == "search_logs" else "LOG SUMMARY",
+                        format_log_action_result(r),
+                    )
 
             else:
                 if self._plugin_registry.has(name):
@@ -1587,6 +1593,7 @@ class JarvisLive:
         audio_devices.prefetch()
 
         asyncio.create_task(self._run_splunk_forwarder())
+        asyncio.create_task(self._run_log_retention())
 
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:
@@ -1790,9 +1797,7 @@ class JarvisLive:
                 continue
             try:
                 report = await asyncio.to_thread(
-                    process_forward_queue,
-                    get_default_log_store(),
-                    config,
+                    lambda: process_forward_queue(get_default_log_store(), config)
                 )
             except (OSError, sqlite3.Error) as exc:
                 self.ui.write_log(f"Splunk forwarding queue failed: {type(exc).__name__}")
@@ -1803,6 +1808,20 @@ class JarvisLive:
                     f"sent={report['forwarded']} retried={report['retried']} "
                     f"pending={report['pending']} failed={report['failed']}."
                 )
+
+    async def _run_log_retention(self) -> None:
+        while True:
+            try:
+                removed = await asyncio.to_thread(
+                    lambda: prune_expired_events(get_default_log_store())
+                )
+                if removed:
+                    self.ui.write_log(
+                        f"SYS: Removed {removed} local log event(s) older than 30 days."
+                    )
+            except (OSError, sqlite3.Error) as exc:
+                self.ui.write_log(f"SYS: Log retention failed: {type(exc).__name__}")
+            await asyncio.sleep(24 * 60 * 60)
 
 def main():
     ui = JarvisUI("face.png")

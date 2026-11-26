@@ -23,10 +23,12 @@ def summarize_logs(parameters: dict, player=None) -> str:
         text=filters.text,
     )
     source_summaries = {"local": summary}
+    sources = ["local"]
     warning = None
     try:
         config = get_splunk_config()
         if config is not None:
+            sources.append("splunk")
             source_summaries["splunk"] = SplunkClient(config).aggregate_events(
                 start_time=filters.start_time,
                 end_time=filters.end_time,
@@ -38,7 +40,7 @@ def summarize_logs(parameters: dict, player=None) -> str:
         warning = "Splunk summary unavailable; counts include local logs only."
 
     response = {
-        "scope": filters.as_scope(),
+        "scope": {**filters.as_scope(), "sources": sources},
         "summary": summary,
         "message": (
             f"Summarized {summary['total_events']} matching log event(s)."
@@ -56,8 +58,9 @@ def summarize_logs(parameters: dict, player=None) -> str:
 TOOL = {
     "name": "summarize_logs",
     "description": (
-        "Summarize locally stored Jarvis activity logs by time range, category, "
-        "severity, or text. Counts include every matching event, not just a result page."
+        "Summarize local Jarvis activity logs and, when configured, matching Splunk data "
+        "by time range, category, severity, or text. Counts include every matching event, "
+        "not just a result page."
     ),
     "parameters": {
         "type": "OBJECT",

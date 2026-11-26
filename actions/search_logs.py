@@ -38,10 +38,12 @@ def search_logs(parameters: dict, player=None) -> str:
         limit=limit,
     )
     source_events = [("local", event) for event in events]
+    sources = ["local"]
     warning = None
     try:
         config = get_splunk_config()
         if config is not None:
+            sources.append("splunk")
             remote_events = SplunkClient(config).search_events(
                 start_time=filters.start_time,
                 end_time=filters.end_time,
@@ -60,7 +62,7 @@ def search_logs(parameters: dict, player=None) -> str:
         for record_source, event in source_events[:limit]
     ]
     response = {
-        "scope": {**filters.as_scope(), "limit": limit},
+        "scope": {**filters.as_scope(), "limit": limit, "sources": sources},
         "results": results,
         "message": (
             f"Found {len(results)} matching log event(s)."
@@ -76,8 +78,9 @@ def search_logs(parameters: dict, player=None) -> str:
 TOOL = {
     "name": "search_logs",
     "description": (
-        "Search locally stored Jarvis activity logs by time range, category, severity, "
-        "or text. Returns at most 200 matching events with the applied search scope."
+        "Search local Jarvis activity logs and, when configured, matching Splunk data "
+        "by time range, category, severity, or text. Returns at most 200 source-labelled "
+        "events with the applied search scope."
     ),
     "parameters": {
         "type": "OBJECT",
