@@ -80,6 +80,7 @@ from core.log_capture          import (
     capture_session_summary, capture_system_status, capture_tool_event,
     get_default_log_store,
 )
+from core.splunk_client        import get_splunk_config, process_forward_queue
 from core.action_loader        import discover_actions
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -1585,6 +1586,8 @@ class JarvisLive:
         # for host-API enumeration on the Qt thread.
         audio_devices.prefetch()
 
+        asyncio.create_task(self._run_splunk_forwarder())
+
         # Start dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography)
         try:
             from dashboard.server import DashboardServer
@@ -1768,6 +1771,38 @@ class JarvisLive:
             delay = getattr(self, "_conn_backoff", 3)
             print(f"[JARVIS] Reconnecting in {delay}s...")
             await asyncio.sleep(delay)
+
+    async def _run_splunk_forwarder(self) -> None:
+        """Forward opt-in events off the voice loop and report queue outcomes."""
+        last_config_error = None
+        while True:
+            await asyncio.sleep(15)
+            try:
+                config = await asyncio.to_thread(get_splunk_config)
+            except ValueError as exc:
+                message = str(exc)
+                if message != last_config_error:
+                    self.ui.write_log(f"Splunk forwarding configuration invalid: {message}")
+                    last_config_error = message
+                continue
+            last_config_error = None
+            if config is None or not config.forwarding_enabled:
+                continue
+            try:
+                report = await asyncio.to_thread(
+                    process_forward_queue,
+                    get_default_log_store(),
+                    config,
+                )
+            except (OSError, sqlite3.Error) as exc:
+                self.ui.write_log(f"Splunk forwarding queue failed: {type(exc).__name__}")
+                continue
+            if report["attempted"]:
+                self.ui.write_log(
+                    "Splunk forwarding: "
+                    f"sent={report['forwarded']} retried={report['retried']} "
+                    f"pending={report['pending']} failed={report['failed']}."
+                )
 
 def main():
     ui = JarvisUI("face.png")

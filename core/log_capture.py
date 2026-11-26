@@ -5,6 +5,20 @@ from typing import Mapping
 from core.log_store import LogEvent, LogStore
 
 
+def _add_event(store: LogStore, event: LogEvent) -> int:
+    from core.splunk_client import get_splunk_config
+
+    try:
+        config = get_splunk_config()
+    except ValueError as exc:
+        print(f"[Splunk] Invalid configuration; keeping event local: {exc}")
+        config = None
+    return store.add_event(
+        event,
+        queue_for_forwarding=bool(config and config.forwarding_enabled),
+    )
+
+
 @lru_cache(maxsize=1)
 def get_default_log_store() -> LogStore:
     from memory.memory_manager import MEMORY_PATH
@@ -19,7 +33,8 @@ def capture_session_summary(
     session_id: str | None,
 ) -> int:
     metadata = {"session_id": session_id} if session_id else {}
-    return store.add_event(
+    return _add_event(
+        store,
         LogEvent(
             timestamp=datetime.now(timezone.utc),
             category="conversation",
@@ -39,7 +54,8 @@ def capture_tool_event(
     outcome: str,
     duration_ms: int,
 ) -> int:
-    return store.add_event(
+    return _add_event(
+        store,
         LogEvent(
             timestamp=datetime.now(timezone.utc),
             category="tool",
@@ -57,7 +73,8 @@ def capture_tool_event(
 
 
 def capture_system_status(store: LogStore, metrics: Mapping[str, object]) -> int:
-    return store.add_event(
+    return _add_event(
+        store,
         LogEvent(
             timestamp=datetime.now(timezone.utc),
             category="system",
@@ -77,7 +94,8 @@ def capture_monitor_event(
     action: str,
     outcome: str,
 ) -> int:
-    return store.add_event(
+    return _add_event(
+        store,
         LogEvent(
             timestamp=datetime.now(timezone.utc),
             category="monitor",

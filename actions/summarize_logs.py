@@ -2,6 +2,7 @@ import json
 
 from core.log_analytics import parse_filters
 from core.log_capture import get_default_log_store
+from core.splunk_client import SplunkClient, SplunkError, get_splunk_config
 
 
 def summarize_logs(parameters: dict, player=None) -> str:
@@ -13,13 +14,29 @@ def summarize_logs(parameters: dict, player=None) -> str:
     except ValueError as exc:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
-    summary = get_default_log_store().aggregate_events(
+    store = get_default_log_store()
+    summary = store.aggregate_events(
         start_time=filters.start_time,
         end_time=filters.end_time,
         category=filters.category,
         severity=filters.severity,
         text=filters.text,
     )
+    source_summaries = {"local": summary}
+    warning = None
+    try:
+        config = get_splunk_config()
+        if config is not None:
+            source_summaries["splunk"] = SplunkClient(config).aggregate_events(
+                start_time=filters.start_time,
+                end_time=filters.end_time,
+                category=filters.category,
+                severity=filters.severity,
+                text=filters.text,
+            )
+    except (SplunkError, ValueError):
+        warning = "Splunk summary unavailable; counts include local logs only."
+
     response = {
         "scope": filters.as_scope(),
         "summary": summary,
@@ -29,6 +46,10 @@ def summarize_logs(parameters: dict, player=None) -> str:
             else "No matching log events found."
         ),
     }
+    if len(source_summaries) > 1:
+        response["source_summaries"] = source_summaries
+    if warning:
+        response["warning"] = warning
     return json.dumps(response, ensure_ascii=False)
 
 

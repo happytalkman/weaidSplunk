@@ -96,6 +96,7 @@
 - Modify: `core/log_store.py`
 - Modify: `memory/config_manager.py`
 - Modify: `ui.py`
+- Modify: `main.py`
 - Modify: `core/log_analytics.py`
 - Modify: `actions/search_logs.py`
 - Modify: `actions/summarize_logs.py`
@@ -107,13 +108,13 @@
 - Produces: `LogStore.list_pending_forward_events(*, now: datetime, limit: int = 100) -> list[tuple[LogEvent, int]]`, `mark_forwarded(event_id: int) -> None`, and `mark_forward_retry(event_id: int, *, retry_at: datetime, error_code: str) -> None`. The integer is the attempt count. Retry state stays local; stop retrying after 5 attempts and retain the original local event.
 - Searches query both local and Splunk sources when configured. On remote failure, return local results with a visible partial-results warning.
 
-- [ ] **Step 1: Write failing tests** named `test_config_rejects_invalid_endpoint`, `test_secret_is_not_serialized_or_returned`, `test_hec_payload_uses_structured_event`, `test_rest_search_parses_source_labelled_events`, `test_forwarding_requires_explicit_opt_in`, `test_retry_stops_after_five_attempts`, and `test_search_returns_local_results_when_splunk_is_unavailable`.
-- [ ] **Step 2: Run `python -m unittest tests.test_splunk_client -v`** and confirm the adapter tests fail before implementation.
-- [ ] **Step 3: Implement `SplunkClient` and configuration** using mocked HTTP responses in tests; leave live Splunk validation explicitly pending until a server is configured.
-- [ ] **Step 4: Add the durable forwarding outbox to `core/log_store.py`**; queue only events captured after forwarding is enabled, fetch at most 100 per batch, retry each event up to 5 times with backoff, retain all local events after delivery or failure, and do not send queued events while forwarding is disabled.
-- [ ] **Step 5: Combine source-labelled local and remote results in the log actions** without hiding partial failures; do not backfill older local events to Splunk automatically.
-- [ ] **Step 6: Run `python -m unittest tests.test_splunk_client tests.test_log_analytics -v`** and verify success, partial failure, and credential redaction cases.
-- [ ] **Step 7: Commit** as `feat: add optional Splunk connector`.
+- [x] **Step 1: Write failing tests** named `test_config_rejects_invalid_endpoint`, `test_secret_is_not_serialized_or_returned`, `test_hec_payload_uses_structured_event`, `test_rest_search_parses_source_labelled_events`, `test_forwarding_requires_explicit_opt_in`, `test_retry_stops_after_five_attempts`, and `test_search_returns_local_results_when_splunk_is_unavailable`.
+- [x] **Step 2: Run `python -m unittest tests.test_splunk_client -v`** and confirm the adapter tests fail before implementation.
+- [x] **Step 3: Implement `SplunkClient` and configuration** using mocked HTTP responses in tests; leave live Splunk validation explicitly pending until a server is configured.
+- [x] **Step 4: Add the durable forwarding outbox to `core/log_store.py` and run its dispatcher from the application background loop**; queue only events captured after forwarding is enabled, fetch at most 100 per batch, retry each event up to 5 times with backoff, retain all local events after delivery or failure, and do not send queued events while forwarding is disabled.
+- [x] **Step 5: Combine source-labelled local and remote results in the log actions** without hiding partial failures; do not backfill older local events to Splunk automatically.
+- [x] **Step 6: Run `python -m unittest tests.test_splunk_client tests.test_log_analytics -v`** and verify success, partial failure, and credential redaction cases.
+- [x] **Step 7: Commit** as `feat: add optional Splunk connector`.
 
 ### Task 5: Expose log inspection, retention, and deletion
 

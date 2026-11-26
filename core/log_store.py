@@ -43,6 +43,16 @@ class LogStore:
                     ON log_events(timestamp);
                 CREATE INDEX IF NOT EXISTS idx_log_events_category_timestamp
                     ON log_events(category, timestamp);
+                CREATE TABLE IF NOT EXISTS log_forward_state (
+                    event_id INTEGER PRIMARY KEY,
+                    status TEXT NOT NULL CHECK(status IN ('pending', 'forwarded', 'failed')),
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    retry_at TEXT NOT NULL,
+                    error_code TEXT,
+                    FOREIGN KEY(event_id) REFERENCES log_events(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_log_forward_pending
+                    ON log_forward_state(status, retry_at, event_id);
                 """
             )
 
@@ -50,6 +60,7 @@ class LogStore:
     def _connection(self):
         connection = sqlite3.connect(self.path, timeout=5.0)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
         try:
             with connection:
                 yield connection
@@ -116,7 +127,7 @@ class LogStore:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
 
-    def add_event(self, event: LogEvent) -> int:
+    def add_event(self, event: LogEvent, *, queue_for_forwarding: bool = False) -> int:
         metadata = json.dumps(event.metadata, ensure_ascii=False, separators=(",", ":"))
         with self._connection() as connection:
             cursor = connection.execute(
@@ -135,7 +146,16 @@ class LogStore:
                     metadata,
                 ),
             )
-            return int(cursor.lastrowid)
+            event_id = int(cursor.lastrowid)
+            if queue_for_forwarding:
+                connection.execute(
+                    """
+                    INSERT INTO log_forward_state (event_id, status, retry_at)
+                    VALUES (?, 'pending', ?)
+                    """,
+                    (event_id, self._timestamp(datetime.now(timezone.utc))),
+                )
+            return event_id
 
     def search_events(
         self,
@@ -226,6 +246,75 @@ class LogStore:
             "first_timestamp": count_row["first"],
             "last_timestamp": count_row["last"],
         }
+
+    def list_pending_forward_events(
+        self,
+        *,
+        now: datetime,
+        limit: int = 100,
+    ) -> list[tuple[LogEvent, int]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT e.id, e.timestamp, e.category, e.event_name, e.source,
+                       e.severity, e.message, e.metadata, q.attempt_count
+                FROM log_forward_state AS q
+                JOIN log_events AS e ON e.id = q.event_id
+                WHERE q.status = 'pending'
+                  AND q.attempt_count < 5
+                  AND q.retry_at <= ?
+                ORDER BY q.event_id
+                LIMIT ?
+                """,
+                (self._timestamp(now), min(limit, 100)),
+            ).fetchall()
+        return [(self._from_row(row), row["attempt_count"]) for row in rows]
+
+    def mark_forwarded(self, event_id: int) -> None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE log_forward_state
+                SET status = 'forwarded', retry_at = ?, error_code = NULL
+                WHERE event_id = ?
+                """,
+                (self._timestamp(datetime.now(timezone.utc)), event_id),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(f"forwarding state not found for event {event_id}")
+
+    def mark_forward_retry(
+        self,
+        event_id: int,
+        *,
+        retry_at: datetime,
+        error_code: str,
+    ) -> None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE log_forward_state
+                SET attempt_count = attempt_count + 1,
+                    status = CASE WHEN attempt_count + 1 >= 5 THEN 'failed' ELSE 'pending' END,
+                    retry_at = ?,
+                    error_code = ?
+                WHERE event_id = ? AND status = 'pending'
+                """,
+                (self._timestamp(retry_at), error_code[:80], event_id),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError(f"pending forwarding state not found for event {event_id}")
+
+    def get_forwarding_status(self) -> dict[str, int]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT status, COUNT(*) AS total FROM log_forward_state GROUP BY status"
+            ).fetchall()
+        counts = {"pending": 0, "failed": 0, "forwarded": 0}
+        counts.update({row["status"]: row["total"] for row in rows})
+        return counts
 
     def clear_events(self) -> int:
         with self._connection() as connection:

@@ -2,15 +2,17 @@ import json
 
 from core.log_analytics import parse_filters
 from core.log_capture import get_default_log_store
+from core.splunk_client import SplunkClient, SplunkError, get_splunk_config
 
 
-def _serialize_event(event) -> dict:
+def _serialize_event(event, record_source: str) -> dict:
     return {
         "id": event.id,
         "timestamp": event.timestamp.isoformat(),
         "category": event.category,
         "event_name": event.event_name,
-        "source": event.source,
+        "source": record_source,
+        "event_source": event.metadata.get("event_source", event.source),
         "severity": event.severity,
         "message": event.message,
         "metadata": event.metadata,
@@ -26,7 +28,8 @@ def search_logs(parameters: dict, player=None) -> str:
     except ValueError as exc:
         return json.dumps({"error": str(exc)}, ensure_ascii=False)
 
-    events = get_default_log_store().search_events(
+    store = get_default_log_store()
+    events = store.search_events(
         start_time=filters.start_time,
         end_time=filters.end_time,
         category=filters.category,
@@ -34,7 +37,28 @@ def search_logs(parameters: dict, player=None) -> str:
         text=filters.text,
         limit=limit,
     )
-    results = [_serialize_event(event) for event in events]
+    source_events = [("local", event) for event in events]
+    warning = None
+    try:
+        config = get_splunk_config()
+        if config is not None:
+            remote_events = SplunkClient(config).search_events(
+                start_time=filters.start_time,
+                end_time=filters.end_time,
+                category=filters.category,
+                severity=filters.severity,
+                text=filters.text,
+                limit=limit,
+            )
+            source_events.extend(("splunk", event) for event in remote_events)
+    except (SplunkError, ValueError):
+        warning = "Splunk search unavailable; results include local logs only."
+
+    source_events.sort(key=lambda pair: pair[1].timestamp, reverse=True)
+    results = [
+        _serialize_event(event, record_source)
+        for record_source, event in source_events[:limit]
+    ]
     response = {
         "scope": {**filters.as_scope(), "limit": limit},
         "results": results,
@@ -44,6 +68,8 @@ def search_logs(parameters: dict, player=None) -> str:
             else "No matching log events found."
         ),
     }
+    if warning:
+        response["warning"] = warning
     return json.dumps(response, ensure_ascii=False)
 
 

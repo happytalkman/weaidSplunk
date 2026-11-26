@@ -224,6 +224,29 @@ def save_plugin_config(namespace: str, values: dict) -> None:
     CONFIG_FILE.write_text(json.dumps(data, indent=4), encoding="utf-8")
 
 
+def get_splunk_config() -> dict:
+    """Return connection settings without resolving or exposing credential values."""
+    defaults = {
+        "base_url": "",
+        "hec_url": "",
+        "token_secret_ref": "env:JARVIS_SPLUNK_CREDENTIALS",
+        "index": "main",
+        "forwarding_enabled": False,
+    }
+    stored = get_plugin_config("splunk")
+    return {**defaults, **{key: stored[key] for key in defaults if key in stored}}
+
+
+def save_splunk_config(values: dict) -> None:
+    allowed = {"base_url", "hec_url", "token_secret_ref", "index", "forwarding_enabled"}
+    if not isinstance(values, dict) or set(values) - allowed:
+        raise ValueError("invalid Splunk configuration fields")
+    current = get_splunk_config()
+    current.update(values)
+    current["forwarding_enabled"] = current["forwarding_enabled"] is True
+    save_plugin_config("splunk", current)
+
+
 def save_plugin_enabled(plugin_name: str, enabled: bool) -> None:
     ensure_config_dir()
     data: dict = {}

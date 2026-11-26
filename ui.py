@@ -2359,6 +2359,9 @@ class PluginSettingsOverlay(QWidget):
 
         form.addSpacing(4)
         form.addWidget(self._lbl(title, 10, True, C.PRI))
+        description = sec.get("description")
+        if description:
+            form.addWidget(self._lbl(str(description), 8, color=C.TEXT_DIM))
 
         for field in fields:
             if not isinstance(field, dict) or not field.get("key"):
@@ -3776,7 +3779,7 @@ class MainWindow(QMainWindow):
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
 
-        settings_btn = QPushButton("⚙  PLUGIN SETTINGS")
+        settings_btn = QPushButton("⚙  PLUGIN / SPLUNK SETTINGS")
         settings_btn.setFixedHeight(26)
         settings_btn.setFont(QFont("Courier New", 7))
         settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -4389,7 +4392,46 @@ class MainWindow(QMainWindow):
         self._plugin_manager_overlay = ov   # keep a reference so it isn't GC'd
 
     def _open_plugin_settings(self):
-        sections = self.get_plugin_settings() if self.get_plugin_settings else []
+        sections = list((self.get_plugin_settings() if self.get_plugin_settings else []) or [])
+        from memory.config_manager import get_splunk_config
+        sections.append({
+            "namespace": "splunk",
+            "title": "Splunk (optional)",
+            "description": (
+                "Credentials stay in an OS environment variable as JSON with "
+                "search_token and hec_token fields. Set it before launching JARVIS. "
+                "Forwarding is off until you enable it and save."
+            ),
+            "values": get_splunk_config(),
+            "fields": [
+                {
+                    "key": "base_url",
+                    "label": "REST management URL",
+                    "placeholder": "https://splunk.example:8089",
+                },
+                {
+                    "key": "hec_url",
+                    "label": "HEC event endpoint",
+                    "placeholder": "https://splunk.example:8088/services/collector/event",
+                },
+                {
+                    "key": "token_secret_ref",
+                    "label": "Credential bundle environment variable",
+                    "placeholder": "env:JARVIS_SPLUNK_CREDENTIALS",
+                },
+                {
+                    "key": "index",
+                    "label": "Splunk index",
+                    "default": "main",
+                },
+                {
+                    "key": "forwarding_enabled",
+                    "label": "Enable forwarding of new events (explicit opt-in)",
+                    "type": "toggle",
+                    "default": False,
+                },
+            ],
+        })
         cw = self.centralWidget()
         ov = PluginSettingsOverlay(sections, parent=cw)
         ow = PluginSettingsOverlay._OW
