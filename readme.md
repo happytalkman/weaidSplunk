@@ -47,7 +47,7 @@ It's not just an assistant — it's an extension of your digital life.
 | 🔔 Proactive 2.0 | Time-aware, context-aware check-ins — knows the time of day, your projects, and what you've been discussing |
 | 🗓️ Session Memory | Summarises each conversation and mentions it naturally next morning — consumed after use, never repeats |
 | 👁️‍🗨️ Background Monitoring | User-configured topic watching — checks for new headlines once a day and alerts naturally |
-| 📊 Hardware Monitoring | Continuous CPU, RAM, GPU and temperature telemetry with localized voice alerts |
+| 📊 On-Device Monitoring | Local CPU, RAM, GPU and temperature history; voice-driven trend analysis and cautious threshold forecasts |
 | 🌤️ Weather Report | Live weather data for your city, personalized from memory |
 | 🗺️ Dynamic Content Panel | Scrollable display layer beneath the HUD that renders web results, news, and search data |
 | 🔍 Multi-Mode Web Search | `news` / `research` / `price` / `compare` / `search` — Gemini Grounded first, DDG fallback |
@@ -150,15 +150,27 @@ The token is now issued by the interface. Shutdown, restart and WiFi put a banne
 
 JARVIS stores structured summaries and metadata for voice sessions, tool
 execution, requested system-status snapshots, and background-monitor results in
-a local SQLite database. Ask JARVIS to search or summarize its activity logs;
-the content panel shows the applied scope and source-labelled evidence. The
-**⚙ → LOCAL LOGS** panel shows recent local events, aggregate counts, retention,
-and pending/failed forwarding status.
+a local SQLite database. While its system-monitor task is running, it also
+samples CPU, RAM, GPU, and CPU temperature every **10 seconds** into a separate
+local metric history. Ask JARVIS to search or summarize activity logs, or ask
+about recent system load, trends, and likely threshold crossings. The content
+panel shows the analysis window, recorded samples, and forecast limitations.
+Forecasts use a linear trend only when at least 12 samples span one minute, and
+are limited to the next hour; they are estimates, not guarantees. JARVIS does
+not collect raw OS event logs or process command lines.
 
-Local logs are retained for **30 days** and older events are pruned on startup
-and daily. **CLEAR LOCAL** asks for an on-screen confirmation and removes local
-events plus unsent forwarding state. It does not delete or change events already
-sent to remote Splunk.
+Local events and metric samples are retained for **30 days** and older records
+are pruned on startup and daily. **CLEAR LOCAL** asks for an on-screen
+confirmation and removes local events, metric history, and unsent forwarding
+state. It does not delete or change events already sent to remote Splunk.
+
+Metric history stays on-device and is **not forwarded to Splunk**. The optional
+Splunk connector continues to search and forward activity events under its
+existing explicit opt-in behavior. The **⚙ → LOCAL LOGS** panel shows recent
+activity, aggregate counts, retention, and pending/failed forwarding status.
+Metric aggregation and forecasts run locally; a voice analysis request sends
+only the bounded summary through the existing Gemini Live service for spoken
+interpretation. Raw metric samples are not sent to the model.
 
 Splunk is optional. Configure the REST management URL, HEC event endpoint, and
 index under **⚙ → PLUGIN / SPLUNK SETTINGS**. Credentials are not stored in the

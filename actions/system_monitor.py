@@ -8,14 +8,9 @@ import time
 
 import psutil
 
-_OS = platform.system()  # "Windows" | "Darwin" | "Linux"
+from core.system_analytics import DEFAULT_THRESHOLDS
 
-DEFAULT_THRESHOLDS = {
-    "cpu":  90.0,
-    "ram":  90.0,
-    "temp": 85.0,
-    "gpu":  95.0,
-}
+_OS = platform.system()  # "Windows" | "Darwin" | "Linux"
 
 _COOLDOWN   = 300
 _CPU_STREAK = 3
@@ -151,14 +146,21 @@ class SystemMonitor:
     def _record(self, key: str):
         self._last_alert[key] = time.monotonic()
 
-    def check(self) -> str | None:
+    def check_with_metrics(self) -> tuple[dict[str, float | None] | None, str | None]:
         try:
             cpu  = psutil.cpu_percent(interval=None)
             ram  = psutil.virtual_memory().percent
             temp = _get_cpu_temp()
             gpu  = _get_gpu_usage()
         except Exception:
-            return None
+            return None, None
+
+        metrics = {
+            "cpu_percent": round(float(cpu), 1),
+            "ram_percent": round(float(ram), 1),
+            "cpu_temp_c": round(float(temp), 1) if temp > 0 else None,
+            "gpu_percent": round(float(gpu), 1) if gpu >= 0 else None,
+        }
 
         alerts: list[str] = []
 
@@ -197,4 +199,8 @@ class SystemMonitor:
             )
             self._record("gpu")
 
-        return " ".join(alerts) if alerts else None
+        return metrics, " ".join(alerts) if alerts else None
+
+    def check(self) -> str | None:
+        _, alert = self.check_with_metrics()
+        return alert

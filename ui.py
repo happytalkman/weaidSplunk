@@ -4404,7 +4404,7 @@ class MainWindow(QMainWindow):
                 format_recent_log_report(report)[:4000],
             )
             self._log_sig.emit(
-                f"SYS: Cleared {removed} local log event(s); remote Splunk data is unchanged."
+                f"SYS: Cleared {removed} local record(s); remote Splunk data is unchanged."
             )
 
         result = request_clear_local_logs(

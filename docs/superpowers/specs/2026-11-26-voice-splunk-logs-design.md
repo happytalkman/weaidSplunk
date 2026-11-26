@@ -12,6 +12,8 @@ Splunk when a server becomes available.
 ## Goals
 
 - Collect structured, searchable events from the app's existing capabilities.
+- Keep a local time series of CPU, memory, GPU, and CPU-temperature samples
+  while JARVIS's monitor is running, and expose bounded trend analysis by voice.
 - Let users search, summarize, compare, and interpret those events through
   natural voice conversation.
 - Keep evidence visible in the existing UI alongside spoken explanations.
@@ -38,7 +40,8 @@ Splunk when a server becomes available.
 - Conversation retention is limited to summaries and metadata; raw audio and
   full transcripts are not retained.
 - The log domains are voice conversations, tool execution, system status, and
-  background monitoring.
+  background monitoring. Resource telemetry is stored separately and remains
+  on-device.
 - When a Splunk instance is configured, default searches query both local and
   Splunk data and label results by source.
 
@@ -67,9 +70,20 @@ Splunk when a server becomes available.
   metadata. Do not store full action arguments, secrets, audio, or full
   transcripts.
 - Capture conversation summaries and session metadata, tool names/outcomes,
-  system metrics when the existing status action is invoked, and background
-  monitor changes/results. Do not start continuous system sampling unless
-  separately requested.
+  requested system-status snapshots, background-monitor changes/results, and
+  CPU/RAM/GPU/temperature samples every 10 seconds while the existing
+  system-monitor task is active.
+- Keep time-series samples in a dedicated local SQLite table, apply the existing
+  30-day retention policy, and do not forward them to Splunk. Existing explicit
+  Splunk forwarding continues to apply to activity events only.
+- Compute metric aggregates and forecasts locally. A voice analysis request
+  sends only the bounded aggregate result through the existing Gemini Live
+  conversation flow; raw time-series samples remain local.
+- Expose a voice action for bounded local metric history, averages, peaks,
+  trends, current threshold breaches, and conservative threshold-crossing
+  estimates. Forecast only with at least 12 samples spanning at least one
+  minute, require a consistent rising trend, limit estimates to the next hour,
+  and label them as uncertain rather than guaranteed.
 - Implement bounded, parameterized searches and aggregates (time range,
   category, severity/outcome, and text terms). The model selects these through
   typed tool arguments; it does not construct executable SQL. Present source
@@ -92,6 +106,8 @@ Splunk when a server becomes available.
 
 - The app currently has no Splunk server to validate against; network behavior,
   authentication, and SPL compatibility require a later live integration test.
+- The monitor samples only resource metrics already available to JARVIS; it
+  does not ingest arbitrary operating-system event logs or process command lines.
 - Summaries and metadata still contain potentially sensitive information.
   Keep the event schema minimal, avoid logging secrets or raw tool inputs, and
   make local deletion discoverable.

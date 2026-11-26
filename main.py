@@ -77,11 +77,12 @@ from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.log_capture          import (
-    capture_session_summary, capture_system_status, capture_tool_event,
+    capture_session_summary, capture_system_metrics, capture_system_status, capture_tool_event,
     get_default_log_store,
 )
 from core.splunk_client        import get_splunk_config, process_forward_queue
 from core.log_ui               import format_log_action_result, prune_expired_events
+from core.system_analytics     import format_system_analysis_result
 from core.action_loader        import discover_actions
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -897,6 +898,11 @@ class JarvisLive:
                         "LOG SEARCH" if name == "search_logs" else "LOG SUMMARY",
                         format_log_action_result(r),
                     )
+                elif name == "analyze_system_metrics" and r:
+                    self.ui.show_content(
+                        "SYSTEM ANALYSIS",
+                        format_system_analysis_result(r),
+                    )
 
             else:
                 if self._plugin_registry.has(name):
@@ -1415,10 +1421,25 @@ class JarvisLive:
     # ── System monitor ──────────────────────────────────────────────────────────
 
     async def _run_system_monitor(self) -> None:
-        """Background task: voice alerts when metrics exceed thresholds."""
+        """Persist local health samples and issue voice alerts on threshold breaches."""
+        capture_error = None
         while True:
             await asyncio.sleep(10)
-            alert = await asyncio.to_thread(self._sys_monitor.check)
+            metrics, alert = await asyncio.to_thread(self._sys_monitor.check_with_metrics)
+            if metrics:
+                try:
+                    await asyncio.to_thread(
+                        lambda: capture_system_metrics(get_default_log_store(), metrics)
+                    )
+                except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
+                    message = f"{type(exc).__name__}: {exc}"
+                    if message != capture_error:
+                        self.ui.write_log(
+                            f"SYS: System metric capture failed: {message}"
+                        )
+                    capture_error = message
+                else:
+                    capture_error = None
             if not alert or not self.session or not self._awake:
                 continue
             # Don't interrupt an active conversation

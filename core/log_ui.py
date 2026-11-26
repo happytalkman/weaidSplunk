@@ -187,16 +187,17 @@ def request_clear_local_logs(
     on_cleared: Callable[[int], None] | None = None,
 ) -> str:
     def clear() -> str:
-        removed = store.clear_events()
+        removed = store.clear_local_data()
         if on_cleared:
             on_cleared(removed)
-        return f"Cleared {removed} local log event(s). Splunk data is unchanged."
+        return f"Cleared {removed} local record(s). Splunk data is unchanged."
 
     return confirm_gate.request(
         key="clear_local_logs",
-        title="Clear local activity logs",
+        title="Clear local activity and metric history",
         detail=(
-            "This permanently removes local log events and unsent forwarding state. "
+            "This permanently removes local activity events, system metric history, "
+            "and unsent forwarding state. "
             "Already-forwarded remote Splunk data is not deleted or changed."
         ),
         run=clear,

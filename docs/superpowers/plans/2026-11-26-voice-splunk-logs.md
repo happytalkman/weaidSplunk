@@ -13,7 +13,9 @@
 ## Global Constraints
 
 - Do not persist raw microphone audio, full conversation transcripts, full action arguments, or secrets in event logs; keep Splunk credentials in the existing secure settings mechanism, not in event data or model-visible results.
-- Record system metrics only when the existing status action is invoked; do not start continuous sampling.
+- Sample CPU, RAM, GPU, and CPU temperature every 10 seconds while the existing
+  system-monitor task is active. Store the time series locally for analysis;
+  do not forward metric samples to Splunk.
 - Make local logs usable without Splunk; local SQLite remains the durable source of truth.
 - Require an explicit user action before forwarding events to Splunk.
 - Search both local and Splunk sources by default when configured, label each source, and return local partial results if Splunk is unavailable.
@@ -139,3 +141,40 @@
 - [x] **Step 4: Apply the 30-day default retention policy** without deleting newer events or remote Splunk data; document the behavior and clear controls.
 - [x] **Step 5: Run `python -m unittest tests.test_log_ui -v`**, then `python -m unittest discover -s tests -v` for the complete test suite.
 - [x] **Step 6: Commit** as `feat: expose log explorer and retention controls`.
+
+### Task 6: Add on-device system history and voice trend analysis
+
+**Files:**
+- Modify: `actions/system_monitor.py`
+- Modify: `core/log_store.py`
+- Modify: `core/log_capture.py`
+- Create: `core/system_analytics.py`
+- Create: `actions/analyze_system_metrics.py`
+- Modify: `main.py`
+- Modify: `core/log_ui.py`
+- Modify: `ui.py`
+- Test: `tests/test_system_monitoring.py`
+- Modify: `tests/test_log_ui.py`
+- Modify: `readme.md`
+
+**Interfaces:**
+- Consumes: the existing 10-second CPU/RAM/GPU/temperature checks and local SQLite store.
+- Produces: a dedicated local metric-history table, a voice action that reports
+  bounded trend analysis and cautious threshold-crossing estimates, and cleanup
+  of metric history through the existing retention and clear-local controls.
+- Forecasts require at least 12 readings spanning at least one minute, a
+  sufficiently consistent rising trend, and a crossing within the next hour.
+  They are estimates, not guarantees. Resource metrics are not forwarded to
+  Splunk; existing opt-in forwarding remains for activity events.
+
+- [x] **Step 1: Add failing tests** for persisted metric history, retention,
+  voice analysis, sparse-history handling, bounded forecasts, and clear-local behavior.
+- [x] **Step 2: Run the focused tests** and verify they fail because the requested
+  metric-history and analysis behavior is missing.
+- [x] **Step 3: Store bounded metric samples locally** and reuse the existing
+  monitor check so sampling does not add a second CPU/GPU probe.
+- [x] **Step 4: Add the validated voice analysis action** and display its scope,
+  evidence, forecast horizon, and limitations in the content panel.
+- [x] **Step 5: Include metric samples in the existing 30-day retention and
+  confirmation-gated local deletion behavior.**
+- [x] **Step 6: Run focused and full test suites, then review the final diff.**

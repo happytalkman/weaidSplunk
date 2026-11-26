@@ -87,6 +87,13 @@ def capture_system_status(store: LogStore, metrics: Mapping[str, object]) -> int
     )
 
 
+def capture_system_metrics(store: LogStore, metrics: Mapping[str, object]) -> int:
+    return store.add_system_metric_sample(
+        timestamp=datetime.now(timezone.utc),
+        metrics=metrics,
+    )
+
+
 def capture_monitor_event(
     store: LogStore,
     *,

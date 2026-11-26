@@ -1,13 +1,19 @@
 import json
+import math
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 
 _MAX_SEARCH_LIMIT = 200
+_MAX_METRIC_SEARCH_LIMIT = 10_000
+_SYSTEM_METRIC_FIELDS = frozenset(
+    {"cpu_percent", "ram_percent", "cpu_temp_c", "gpu_percent"}
+)
+_SYSTEM_PERCENT_FIELDS = frozenset({"cpu_percent", "ram_percent", "gpu_percent"})
 
 
 @dataclass(frozen=True)
@@ -19,6 +25,13 @@ class LogEvent:
     severity: str
     message: str
     metadata: dict[str, Any]
+    id: int | None = None
+
+
+@dataclass(frozen=True)
+class SystemMetricSample:
+    timestamp: datetime
+    metrics: dict[str, float | None]
     id: int | None = None
 
 
@@ -53,6 +66,13 @@ class LogStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_log_forward_pending
                     ON log_forward_state(status, retry_at, event_id);
+                CREATE TABLE IF NOT EXISTS system_metric_samples (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    metrics TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_system_metric_samples_timestamp
+                    ON system_metric_samples(timestamp);
                 """
             )
 
@@ -156,6 +176,90 @@ class LogStore:
                     (event_id, self._timestamp(datetime.now(timezone.utc))),
                 )
             return event_id
+
+    @staticmethod
+    def _validate_system_metrics(metrics: Mapping[str, object]) -> dict[str, float | None]:
+        if not isinstance(metrics, Mapping) or not metrics:
+            raise ValueError("metrics must be a non-empty object.")
+        if set(metrics) - _SYSTEM_METRIC_FIELDS:
+            raise ValueError("metrics contains an unsupported field.")
+
+        normalized: dict[str, float | None] = {}
+        for field, value in metrics.items():
+            if value is None:
+                normalized[field] = None
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{field} must be a finite number or null.")
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError(f"{field} must be a finite number or null.")
+            if field in _SYSTEM_PERCENT_FIELDS and not 0 <= number <= 100:
+                raise ValueError(f"{field} must be between 0 and 100.")
+            normalized[field] = number
+        return normalized
+
+    def add_system_metric_sample(
+        self,
+        *,
+        timestamp: datetime,
+        metrics: Mapping[str, object],
+    ) -> int:
+        normalized = self._validate_system_metrics(metrics)
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO system_metric_samples (timestamp, metrics)
+                VALUES (?, ?)
+                """,
+                (
+                    self._timestamp(timestamp),
+                    json.dumps(normalized, separators=(",", ":"), allow_nan=False),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def search_system_metric_samples(
+        self,
+        *,
+        start_time: datetime | None,
+        end_time: datetime | None,
+        limit: int = _MAX_METRIC_SEARCH_LIMIT,
+    ) -> list[SystemMetricSample]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer.")
+        if start_time and end_time and self._normalize_time(start_time) > self._normalize_time(end_time):
+            raise ValueError("start_time must not be after end_time.")
+
+        clauses = []
+        params: list[Any] = []
+        if start_time is not None:
+            clauses.append("timestamp >= ?")
+            params.append(self._timestamp(start_time))
+        if end_time is not None:
+            clauses.append("timestamp <= ?")
+            params.append(self._timestamp(end_time))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(min(limit, _MAX_METRIC_SEARCH_LIMIT))
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, timestamp, metrics
+                FROM system_metric_samples
+                {where}
+                ORDER BY timestamp ASC, id ASC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [
+            SystemMetricSample(
+                id=row["id"],
+                timestamp=datetime.fromisoformat(row["timestamp"]),
+                metrics=json.loads(row["metrics"]),
+            )
+            for row in rows
+        ]
 
     def search_events(
         self,
@@ -321,10 +425,20 @@ class LogStore:
             cursor = connection.execute("DELETE FROM log_events")
             return cursor.rowcount
 
+    def clear_local_data(self) -> int:
+        with self._connection() as connection:
+            events = connection.execute("DELETE FROM log_events").rowcount
+            samples = connection.execute("DELETE FROM system_metric_samples").rowcount
+            return events + samples
+
     def prune_before(self, cutoff: datetime) -> int:
         with self._connection() as connection:
-            cursor = connection.execute(
+            events = connection.execute(
                 "DELETE FROM log_events WHERE timestamp < ?",
                 (self._timestamp(cutoff),),
-            )
-            return cursor.rowcount
+            ).rowcount
+            samples = connection.execute(
+                "DELETE FROM system_metric_samples WHERE timestamp < ?",
+                (self._timestamp(cutoff),),
+            ).rowcount
+            return events + samples

@@ -103,6 +103,10 @@ class LogUiTests(unittest.TestCase):
     def test_clear_logs_requires_confirmation_and_only_clears_local_data(self):
         now = datetime.now(timezone.utc)
         self.add_event("keep until confirmed", now, queue_for_forwarding=True)
+        self.store.add_system_metric_sample(
+            timestamp=now,
+            metrics={"cpu_percent": 41.0},
+        )
         gate = {}
         refreshes = []
 
@@ -115,6 +119,14 @@ class LogUiTests(unittest.TestCase):
 
         self.assertEqual(result, "confirmation pending")
         self.assertEqual(len(self.all_events()), 1)
+        self.assertEqual(
+            len(self.store.search_system_metric_samples(
+                start_time=now - timedelta(minutes=1),
+                end_time=now + timedelta(minutes=1),
+                limit=10,
+            )),
+            1,
+        )
         self.assertIn("remote Splunk data", gate["detail"])
         self.assertEqual(refreshes, [])
 
@@ -123,10 +135,18 @@ class LogUiTests(unittest.TestCase):
         self.assertIn("Splunk data is unchanged", completed)
         self.assertEqual(self.all_events(), [])
         self.assertEqual(
+            self.store.search_system_metric_samples(
+                start_time=None,
+                end_time=None,
+                limit=10,
+            ),
+            [],
+        )
+        self.assertEqual(
             self.store.get_forwarding_status(),
             {"pending": 0, "failed": 0, "forwarded": 0},
         )
-        self.assertEqual(refreshes, [1])
+        self.assertEqual(refreshes, [2])
 
     def test_retention_prunes_only_events_older_than_30_days(self):
         now = datetime.now(timezone.utc)
