@@ -71,19 +71,23 @@
 ### Task 3: Add bounded voice search and analysis actions
 
 **Files:**
-- Create: `actions/log_analytics.py`
+- Create: `core/log_analytics.py`
+- Create: `actions/search_logs.py`
+- Create: `actions/summarize_logs.py`
+- Modify: `core/log_store.py`
 - Test: `tests/test_log_analytics.py`
 
 **Interfaces:**
-- Consumes: `LogStore.search_events` from Task 1 and the repository's existing auto-discovered action contract.
-- Produces: `search_logs(start_time: str | None = None, end_time: str | None = None, category: str | None = None, severity: str | None = None, text: str | None = None, limit: int = 50) -> dict[str, object]` and `summarize_logs(start_time: str | None = None, end_time: str | None = None, category: str | None = None, severity: str | None = None, text: str | None = None) -> dict[str, object]`.
-- Results include the applied time range, source, matching event evidence, and aggregate counts. No-match responses say so explicitly.
+- Consumes: `LogStore.search_events` from Task 1 and the repository's one-`TOOL`-per-module action contract.
+- Produces: `LogStore.aggregate_events(*, start_time, end_time, category, severity, text) -> dict[str, object]`; `SearchFilters` plus `parse_filters(parameters: Mapping[str, object], *, default_limit: int) -> tuple[SearchFilters, int]` in `core/log_analytics.py`; action handlers `search_logs(parameters: dict, player=None) -> str` and `summarize_logs(parameters: dict, player=None) -> str` in separate auto-discovered action modules.
+- Each action returns JSON-serialized text through the existing function-response protocol. Search results include applied scope and matching evidence; summaries aggregate all matching records, not only the 200-row result window. No-match responses say so explicitly.
 
-- [ ] **Step 1: Write failing tests** named `test_search_logs_uses_validated_filters`, `test_search_logs_rejects_invalid_time_range_and_limit`, and `test_empty_search_returns_no_matches`.
-- [ ] **Step 2: Run `python -m unittest tests.test_log_analytics -v`** and confirm the actions are unavailable or fail validation.
-- [ ] **Step 3: Implement `search_logs` and `summarize_logs` in `actions/log_analytics.py`** following the current action discovery/handler contract and passing only validated typed arguments to `LogStore`.
-- [ ] **Step 4: Run `python -m unittest tests.test_log_analytics -v`** and verify results are bounded and carry evidence plus scope.
-- [ ] **Step 5: Commit** as `feat: add voice log search actions`.
+- [x] **Step 1: Write failing tests** named `test_search_logs_uses_validated_filters`, `test_search_logs_rejects_invalid_time_range_and_limit`, `test_empty_search_returns_no_matches`, and `test_summary_aggregates_all_matching_events`.
+- [x] **Step 2: Run `python -m unittest tests.test_log_analytics -v`** and confirm the actions are unavailable or fail validation.
+- [x] **Step 3: Implement shared filter validation and JSON result formatting in `core/log_analytics.py`**, including exact ISO-8601 parsing and category/severity validation; add `aggregate_events` to the store using the same parameterized filters.
+- [x] **Step 4: Add one `TOOL` declaration and handler per action module** in `actions/search_logs.py` and `actions/summarize_logs.py`, following the existing handler signature and passing only validated values to `LogStore`.
+- [x] **Step 5: Run `python -m unittest tests.test_log_analytics -v`** and verify results are bounded and carry evidence plus scope.
+- [x] **Step 6: Commit** as `feat: add voice log search actions`.
 
 ### Task 4: Add optional Splunk configuration, search, and forwarding
 
@@ -92,7 +96,9 @@
 - Modify: `core/log_store.py`
 - Modify: `memory/config_manager.py`
 - Modify: `ui.py`
-- Modify: `actions/log_analytics.py`
+- Modify: `core/log_analytics.py`
+- Modify: `actions/search_logs.py`
+- Modify: `actions/summarize_logs.py`
 - Test: `tests/test_splunk_client.py`
 
 **Interfaces:**
@@ -112,7 +118,8 @@
 ### Task 5: Expose log inspection, retention, and deletion
 
 **Files:**
-- Modify: `actions/log_analytics.py`
+- Modify: `actions/search_logs.py`
+- Modify: `actions/summarize_logs.py`
 - Modify: `ui.py`
 - Test: `tests/test_log_ui.py`
 - Modify: the repository's user-facing feature documentation, following its existing location and format.

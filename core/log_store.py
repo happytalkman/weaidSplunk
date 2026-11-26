@@ -79,6 +79,43 @@ class LogStore:
             metadata=json.loads(row["metadata"]),
         )
 
+    @classmethod
+    def _build_filter(
+        cls,
+        *,
+        start_time: datetime | None,
+        end_time: datetime | None,
+        category: str | None,
+        severity: str | None,
+        text: str | None,
+    ) -> tuple[str, list[Any]]:
+        clauses = []
+        params: list[Any] = []
+        if start_time is not None:
+            clauses.append("timestamp >= ?")
+            params.append(cls._timestamp(start_time))
+        if end_time is not None:
+            clauses.append("timestamp <= ?")
+            params.append(cls._timestamp(end_time))
+        if category is not None:
+            clauses.append("category = ?")
+            params.append(category)
+        if severity is not None:
+            clauses.append("severity = ?")
+            params.append(severity)
+        if text:
+            escaped_text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped_text}%"
+            clauses.append(
+                "(event_name LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\' "
+                "OR severity LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' "
+                "OR metadata LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern] * 5)
+
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
     def add_event(self, event: LogEvent) -> int:
         metadata = json.dumps(event.metadata, ensure_ascii=False, separators=(",", ":"))
         with self._connection() as connection:
@@ -115,31 +152,13 @@ class LogStore:
         if start_time and end_time and self._normalize_time(start_time) > self._normalize_time(end_time):
             raise ValueError("start_time must not be after end_time")
 
-        clauses = []
-        params: list[Any] = []
-        if start_time is not None:
-            clauses.append("timestamp >= ?")
-            params.append(self._timestamp(start_time))
-        if end_time is not None:
-            clauses.append("timestamp <= ?")
-            params.append(self._timestamp(end_time))
-        if category is not None:
-            clauses.append("category = ?")
-            params.append(category)
-        if severity is not None:
-            clauses.append("severity = ?")
-            params.append(severity)
-        if text:
-            escaped_text = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            pattern = f"%{escaped_text}%"
-            clauses.append(
-                "(event_name LIKE ? ESCAPE '\\' OR source LIKE ? ESCAPE '\\' "
-                "OR severity LIKE ? ESCAPE '\\' OR message LIKE ? ESCAPE '\\' "
-                "OR metadata LIKE ? ESCAPE '\\')"
-            )
-            params.extend([pattern] * 5)
-
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        where, params = self._build_filter(
+            start_time=start_time,
+            end_time=end_time,
+            category=category,
+            severity=severity,
+            text=text,
+        )
         params.append(min(limit, _MAX_SEARCH_LIMIT))
         with self._connection() as connection:
             rows = connection.execute(
@@ -153,6 +172,60 @@ class LogStore:
                 params,
             ).fetchall()
         return [self._from_row(row) for row in rows]
+
+    def aggregate_events(
+        self,
+        *,
+        start_time: datetime | None,
+        end_time: datetime | None,
+        category: str | None,
+        severity: str | None,
+        text: str | None,
+    ) -> dict[str, object]:
+        if start_time and end_time and self._normalize_time(start_time) > self._normalize_time(end_time):
+            raise ValueError("start_time must not be after end_time")
+
+        where, params = self._build_filter(
+            start_time=start_time,
+            end_time=end_time,
+            category=category,
+            severity=severity,
+            text=text,
+        )
+        with self._connection() as connection:
+            count_row = connection.execute(
+                f"SELECT COUNT(*) AS total, MIN(timestamp) AS first, MAX(timestamp) AS last "
+                f"FROM log_events {where}",
+                params,
+            ).fetchone()
+            grouped_rows = connection.execute(
+                f"""
+                SELECT category, severity, event_name, COUNT(*) AS total
+                FROM log_events
+                {where}
+                GROUP BY category, severity, event_name
+                """,
+                params,
+            ).fetchall()
+
+        by_category: dict[str, int] = {}
+        by_severity: dict[str, int] = {}
+        by_event_name: dict[str, int] = {}
+        for row in grouped_rows:
+            by_category[row["category"]] = by_category.get(row["category"], 0) + row["total"]
+            by_severity[row["severity"]] = by_severity.get(row["severity"], 0) + row["total"]
+            by_event_name[row["event_name"]] = (
+                by_event_name.get(row["event_name"], 0) + row["total"]
+            )
+
+        return {
+            "total_events": count_row["total"],
+            "by_category": by_category,
+            "by_severity": by_severity,
+            "by_event_name": by_event_name,
+            "first_timestamp": count_row["first"],
+            "last_timestamp": count_row["last"],
+        }
 
     def clear_events(self) -> int:
         with self._connection() as connection:
