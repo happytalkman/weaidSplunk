@@ -898,6 +898,14 @@ class JarvisLive:
                         "LOG SEARCH" if name == "search_logs" else "LOG SUMMARY",
                         format_log_action_result(r),
                     )
+                elif name == "manage_saved_searches" and r:
+                    search_action = args.get("action")
+                    title = (
+                        "SAVED SEARCHES"
+                        if search_action == "list"
+                        else "SAVED SEARCH"
+                    )
+                    self.ui.show_content(title, format_log_action_result(r))
                 elif name == "analyze_system_metrics" and r:
                     self.ui.show_content(
                         "SYSTEM ANALYSIS",

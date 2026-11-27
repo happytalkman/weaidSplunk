@@ -30,8 +30,9 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
+    QInputDialog, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QSplitter, QStackedWidget, QTabWidget,
+    QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
 
 # ── Which Mark this is ───────────────────────────────────────────────────────
@@ -1758,6 +1759,324 @@ class _HudOverlay(QWidget):
         if p is not None:
             p.update(self.geometry())
         super().closeEvent(e)
+
+
+class SplunkConsoleOverlay(_HudOverlay):
+    """Local-first search, saved-query, health, and forwarding workspace."""
+
+    _OW, _OH = 680, 520
+
+    def __init__(self, parent=None, *, on_action, on_settings):
+        super().__init__(parent)
+        self._on_action = on_action
+        self._on_settings = on_settings
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFixedSize(self._OW, self._OH)
+        self.setStyleSheet(f"""
+            SplunkConsoleOverlay {{
+                background: rgba(0, 6, 10, 248);
+                border: 1px solid {C.BORDER_B};
+                border-radius: 6px;
+            }}
+            QTabWidget::pane {{ border: 1px solid {C.BORDER}; }}
+            QTabBar::tab {{
+                background: {C.PANEL2}; color: {C.TEXT_MED};
+                border: 1px solid {C.BORDER}; padding: 6px 12px;
+            }}
+            QTabBar::tab:selected {{ color: {C.PRI}; border-bottom-color: {C.PRI}; }}
+            QComboBox, QLineEdit, QListWidget {{
+                background: {C.DARK}; color: {C.TEXT};
+                border: 1px solid {C.BORDER}; padding: 5px;
+            }}
+        """)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 12, 16, 14)
+        layout.setSpacing(8)
+        header = QHBoxLayout()
+        title = QLabel("◈  SPLUNK CONSOLE")
+        title.setFont(QFont("Courier New", 12, QFont.Weight.Bold))
+        title.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        header.addWidget(title)
+        header.addStretch()
+        close = self._button("CLOSE", self.hide)
+        header.addWidget(close)
+        layout.addLayout(header)
+
+        self._tabs = QTabWidget()
+        layout.addWidget(self._tabs, 1)
+        self._status = QLabel("")
+        self._status.setWordWrap(True)
+        self._status.setFont(QFont("Courier New", 8))
+        self._status.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        layout.addWidget(self._status)
+
+        self._build_overview_tab()
+        self._build_search_tab()
+        self._build_saved_search_tab()
+        self._refresh_overview()
+        self._refresh_saved_searches()
+
+    @staticmethod
+    def _button(label: str, callback, *, primary: bool = False) -> QPushButton:
+        button = QPushButton(label)
+        button.setFixedHeight(30)
+        button.setFont(QFont("Courier New", 8, QFont.Weight.Bold if primary else QFont.Weight.Normal))
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        color = C.PRI if primary else C.TEXT_MED
+        border = C.PRI_DIM if primary else C.BORDER
+        button.setStyleSheet(f"""
+            QPushButton {{ background: {C.PRI_GHO if primary else 'transparent'};
+                color: {color}; border: 1px solid {border}; border-radius: 3px;
+                padding: 0 8px; }}
+            QPushButton:hover {{ color: {C.WHITE}; border-color: {C.BORDER_B}; }}
+        """)
+        button.clicked.connect(callback)
+        return button
+
+    def _build_overview_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self._overview = QTextEdit()
+        self._overview.setReadOnly(True)
+        self._overview.setFont(QFont("Courier New", 9))
+        self._overview.setStyleSheet(
+            f"background: {C.DARK}; color: {C.TEXT}; border: 1px solid {C.BORDER};"
+        )
+        layout.addWidget(self._overview, 1)
+
+        row = QHBoxLayout()
+        row.addWidget(self._button("REFRESH", self._refresh_overview))
+        row.addWidget(self._button("LOG SUMMARY", lambda: self._run_action(
+            "summarize_logs", self._recent_scope(), "LOG SUMMARY"
+        )))
+        row.addWidget(self._button("SYSTEM HEALTH / ALERTS", lambda: self._run_action(
+            "analyze_system_metrics", {"window_minutes": 60}, "SYSTEM ANALYSIS"
+        ), primary=True))
+        row.addWidget(self._button("SPLUNK SETTINGS", self._on_settings))
+        layout.addLayout(row)
+        self._tabs.addTab(page, "OVERVIEW")
+
+    def _build_search_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self._query = QLineEdit()
+        self._query.setMaxLength(256)
+        self._query.setPlaceholderText("Search event text, source, or metadata")
+        layout.addWidget(self._query)
+
+        filters = QHBoxLayout()
+        self._time_range = QComboBox()
+        for label, minutes in (
+            ("15 MIN", 15),
+            ("1 HOUR", 60),
+            ("24 HOURS", 1440),
+            ("7 DAYS", 10080),
+        ):
+            self._time_range.addItem(label, minutes)
+        filters.addWidget(self._time_range)
+
+        self._category = QComboBox()
+        self._category.addItem("ALL CATEGORIES", None)
+        for category in ("conversation", "tool", "system", "monitor"):
+            self._category.addItem(category.upper(), category)
+        filters.addWidget(self._category)
+
+        self._severity = QComboBox()
+        self._severity.addItem("ALL SEVERITIES", None)
+        self._severity.addItem("INFO", "info")
+        self._severity.addItem("ERROR", "error")
+        filters.addWidget(self._severity)
+        layout.addLayout(filters)
+
+        note = QLabel(
+            "Safe local-first filters only. Searches may also include Splunk data "
+            "when a REST endpoint is configured."
+        )
+        note.setWordWrap(True)
+        note.setFont(QFont("Courier New", 8))
+        note.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        layout.addWidget(note)
+
+        row = QHBoxLayout()
+        row.addWidget(self._button("RUN SEARCH", self._run_current_search, primary=True))
+        row.addWidget(self._button("SAVE SEARCH", self._save_current_search))
+        layout.addLayout(row)
+        layout.addStretch()
+        self._tabs.addTab(page, "SEARCH")
+
+    def _build_saved_search_tab(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        self._saved_searches = QListWidget()
+        self._saved_searches.setFont(QFont("Courier New", 9))
+        layout.addWidget(self._saved_searches, 1)
+        row = QHBoxLayout()
+        row.addWidget(self._button("REFRESH", self._refresh_saved_searches))
+        row.addWidget(self._button("RUN SELECTED", self._run_saved_search, primary=True))
+        row.addWidget(self._button("DELETE", self._delete_saved_search))
+        layout.addLayout(row)
+        self._tabs.addTab(page, "SAVED SEARCHES")
+
+    @staticmethod
+    def _recent_scope() -> dict[str, object]:
+        from datetime import datetime, timedelta, timezone
+
+        end_time = datetime.now(timezone.utc)
+        return {
+            "start_time": (end_time - timedelta(hours=24)).isoformat(),
+            "end_time": end_time.isoformat(),
+            "limit": 50,
+        }
+
+    def _search_parameters(self) -> dict[str, object]:
+        from datetime import datetime, timedelta, timezone
+
+        end_time = datetime.now(timezone.utc)
+        start_time = end_time - timedelta(minutes=self._time_range.currentData())
+        parameters: dict[str, object] = {
+            "start_time": start_time.isoformat(),
+            "end_time": end_time.isoformat(),
+            "limit": 50,
+        }
+        category = self._category.currentData()
+        severity = self._severity.currentData()
+        query = self._query.text().strip()
+        if category:
+            parameters["category"] = category
+        if severity:
+            parameters["severity"] = severity
+        if query:
+            parameters["text"] = query
+        return parameters
+
+    def _run_action(self, action: str, parameters: dict[str, object], title: str):
+        self.hide()
+        self._on_action(action, parameters, title)
+
+    def _run_current_search(self):
+        self._run_action("search_logs", self._search_parameters(), "LOG SEARCH")
+
+    def _save_current_search(self):
+        name, accepted = QInputDialog.getText(self, "Save Search", "Search name:")
+        if not accepted:
+            return
+        try:
+            from core.log_capture import get_default_log_store
+
+            get_default_log_store().save_saved_search(name, self._search_parameters())
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._status.setText(f"Could not save search: {exc}")
+            return
+        self._status.setText(f"Saved search '{name.strip()}'.")
+        self._refresh_saved_searches()
+        self._tabs.setCurrentIndex(2)
+
+    def _refresh_saved_searches(self):
+        try:
+            from core.log_capture import get_default_log_store
+
+            searches = get_default_log_store().list_saved_searches(limit=100)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._status.setText(f"Saved searches unavailable: {exc}")
+            return
+        self._saved_searches.clear()
+        for search in searches:
+            item = QListWidgetItem(search["name"])
+            item.setData(Qt.ItemDataRole.UserRole, search["parameters"])
+            self._saved_searches.addItem(item)
+        if not searches:
+            self._status.setText("No saved searches yet. Build one in SEARCH.")
+
+    def _run_saved_search(self):
+        item = self._saved_searches.currentItem()
+        if item is None:
+            self._status.setText("Select a saved search first.")
+            return
+        self._run_action(
+            "search_logs",
+            item.data(Qt.ItemDataRole.UserRole),
+            f"SAVED SEARCH: {item.text()}",
+        )
+
+    def _delete_saved_search(self):
+        item = self._saved_searches.currentItem()
+        if item is None:
+            self._status.setText("Select a saved search first.")
+            return
+        answer = QMessageBox.question(
+            self,
+            "Delete Saved Search",
+            f"Delete '{item.text()}'? This does not delete log data.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from core.log_capture import get_default_log_store
+
+            get_default_log_store().delete_saved_search(item.text())
+        except (OSError, sqlite3.Error) as exc:
+            self._status.setText(f"Could not delete saved search: {exc}")
+            return
+        self._status.setText(f"Deleted saved search '{item.text()}'.")
+        self._refresh_saved_searches()
+
+    def _refresh_overview(self):
+        from datetime import datetime, timedelta, timezone
+
+        try:
+            from core.log_capture import get_default_log_store
+            from memory.config_manager import get_splunk_config
+
+            store = get_default_log_store()
+            end_time = datetime.now(timezone.utc)
+            start_time = end_time - timedelta(hours=24)
+            summary = store.aggregate_events(
+                start_time=start_time,
+                end_time=end_time,
+                category=None,
+                severity=None,
+                text=None,
+            )
+            sample_count = store.count_system_metric_samples(
+                start_time=start_time,
+                end_time=end_time,
+            )
+            forwarding = store.get_forwarding_status()
+            config = get_splunk_config()
+            searches = store.list_saved_searches(limit=100)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self._overview.setPlainText(f"Local observability status unavailable: {exc}")
+            return
+
+        rest_state = "configured" if config.get("base_url") else "not configured"
+        hec_state = "configured" if config.get("hec_url") else "not configured"
+        forwarding_state = "enabled" if config.get("forwarding_enabled") else "disabled"
+        lines = [
+            "DATA SOURCES",
+            "  Local JARVIS events and sampled CPU / RAM / GPU / temperature metrics",
+            f"  Recent events (24h): {summary['total_events']}",
+            f"  Recent system samples (24h): {sample_count}",
+            f"  Saved searches: {len(searches)}",
+            "",
+            "OPTIONAL SPLUNK CONNECTION",
+            f"  REST search: {rest_state}",
+            f"  HEC endpoint: {hec_state}",
+            f"  Forwarding: {forwarding_state}",
+            (
+                "  Queue: "
+                f"{forwarding['pending']} pending / {forwarding['failed']} failed / "
+                f"{forwarding['forwarded']} forwarded"
+            ),
+            "",
+            "SYSTEM HEALTH",
+            "  Open SYSTEM HEALTH / ALERTS for recent thresholds and trend forecasts.",
+            "",
+            "This console uses bounded local filters; arbitrary SPL/SQL is not executed.",
+        ]
+        self._overview.setPlainText("\n".join(lines))
 
 
 class ConfirmBanner(_HudOverlay):
@@ -3563,6 +3882,88 @@ class MainWindow(QMainWindow):
         lay.addWidget(info_panel)
         lay.addSpacing(4)
 
+        obs_hdr = QLabel("◈ OBSERVABILITY / SPLUNK")
+        obs_hdr.setFont(QFont("Courier New", 7, QFont.Weight.Bold))
+        obs_hdr.setStyleSheet(
+            f"color: {C.PRI}; background: transparent; "
+            f"border-bottom: 1px solid {C.BORDER}; padding-bottom: 4px;"
+        )
+        lay.addWidget(obs_hdr)
+
+        def add_observability_button(
+            label: str,
+            name: str,
+            callback,
+            *,
+            prominent: bool = False,
+        ) -> None:
+            button = QPushButton(label)
+            button.setObjectName(name)
+            button.setFixedHeight(32 if prominent else 26)
+            button.setFont(QFont(
+                "Courier New",
+                8 if prominent else 7,
+                QFont.Weight.Bold if prominent else QFont.Weight.Normal,
+            ))
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            if prominent:
+                button.setStyleSheet(f"""
+                    QPushButton {{
+                        background: {C.PRI_GHO}; color: {C.PRI};
+                        border: 1px solid {C.PRI_DIM}; border-radius: 3px;
+                        text-align: left; padding: 0 6px;
+                    }}
+                    QPushButton:hover {{
+                        color: {C.WHITE}; border-color: {C.PRI};
+                    }}
+                """)
+            else:
+                button.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent; color: {C.TEXT_MED};
+                    border: 1px solid {C.BORDER}; border-radius: 3px;
+                    text-align: left; padding: 0 6px;
+                }}
+                QPushButton:hover {{
+                    color: {C.PRI}; border-color: {C.BORDER_B};
+                    background: {C.PRI_GHO};
+                }}
+                """)
+            button.clicked.connect(callback)
+            lay.addWidget(button)
+
+        add_observability_button(
+            "SPLUNK CONSOLE",
+            "observabilitySplunkConsoleButton",
+            self._open_splunk_console,
+            prominent=True,
+        )
+        add_observability_button(
+            "RECENT LOGS",
+            "observabilityRecentLogsButton",
+            self._show_recent_logs,
+        )
+        add_observability_button(
+            "SEARCH LOGS",
+            "observabilitySearchLogsButton",
+            self._search_logs_from_menu,
+        )
+        add_observability_button(
+            "LOG SUMMARY",
+            "observabilitySummaryButton",
+            self._summarize_logs_from_menu,
+        )
+        add_observability_button(
+            "CPU / MEMORY TRENDS",
+            "observabilitySystemAnalysisButton",
+            self._analyze_system_metrics_from_menu,
+        )
+        add_observability_button(
+            "SPLUNK SETTINGS",
+            "observabilitySplunkSettingsButton",
+            self._open_plugin_settings,
+        )
+
         lay.addStretch()
 
         for txt, col in [
@@ -3772,14 +4173,6 @@ class MainWindow(QMainWindow):
         mem_btn.clicked.connect(self._open_memory_panel)
         lay.addWidget(mem_btn)
 
-        logs_btn = QPushButton("▤  LOCAL LOGS")
-        logs_btn.setFixedHeight(26)
-        logs_btn.setFont(QFont("Courier New", 7))
-        logs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        logs_btn.setStyleSheet(_BTN_STYLE_DIM)
-        logs_btn.clicked.connect(self._show_recent_logs)
-        lay.addWidget(logs_btn)
-
         plugin_btn = QPushButton("🧩  PLUGINS")
         plugin_btn.setFixedHeight(26)
         plugin_btn.setFont(QFont("Courier New", 7))
@@ -3787,14 +4180,6 @@ class MainWindow(QMainWindow):
         plugin_btn.setStyleSheet(_BTN_STYLE_DIM)
         plugin_btn.clicked.connect(self._open_plugin_manager)
         lay.addWidget(plugin_btn)
-
-        settings_btn = QPushButton("⚙  PLUGIN / SPLUNK SETTINGS")
-        settings_btn.setFixedHeight(26)
-        settings_btn.setFont(QFont("Courier New", 7))
-        settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        settings_btn.setStyleSheet(_BTN_STYLE_DIM)
-        settings_btn.clicked.connect(self._open_plugin_settings)
-        lay.addWidget(settings_btn)
 
         w.adjustSize()
         return w
@@ -4388,6 +4773,89 @@ class MainWindow(QMainWindow):
             self._content_sig.emit("LOCAL LOGS", text[:4000])
 
         threading.Thread(target=load, daemon=True, name="local-log-view").start()
+
+    def _open_splunk_console(self):
+        overlay = SplunkConsoleOverlay(
+            parent=self.centralWidget(),
+            on_action=self._run_observability_action,
+            on_settings=self._open_plugin_settings,
+        )
+        self._centre_overlay(overlay)
+        self._splunk_console_overlay = overlay
+
+    def _recent_log_menu_scope(self) -> dict[str, str | int]:
+        from datetime import datetime, timedelta, timezone
+
+        end_time = datetime.now(timezone.utc)
+        start_time = end_time - timedelta(hours=24)
+        return {
+            "start_time": start_time.isoformat(),
+            "end_time": end_time.isoformat(),
+            "limit": 50,
+        }
+
+    def _run_observability_action(
+        self,
+        action_name: str,
+        parameters: dict[str, object],
+        title: str,
+    ) -> None:
+        def load():
+            try:
+                if action_name == "search_logs":
+                    from actions.search_logs import search_logs
+                    from core.log_ui import format_log_action_result
+
+                    text = format_log_action_result(search_logs(parameters))
+                elif action_name == "summarize_logs":
+                    from actions.summarize_logs import summarize_logs
+                    from core.log_ui import format_log_action_result
+
+                    text = format_log_action_result(summarize_logs(parameters))
+                elif action_name == "analyze_system_metrics":
+                    from actions.analyze_system_metrics import analyze_system_metrics_action
+                    from core.system_analytics import format_system_analysis_result
+
+                    result = analyze_system_metrics_action(parameters)
+                    text = format_system_analysis_result(result)
+                else:
+                    raise ValueError(f"Unknown observability action: {action_name}")
+            except (OSError, sqlite3.Error, ValueError) as exc:
+                text = f"{title.title()} failed ({type(exc).__name__}): {exc}"
+            self._content_sig.emit(title, text[:4000])
+
+        threading.Thread(
+            target=load,
+            daemon=True,
+            name=f"observability-{action_name}",
+        ).start()
+
+    def _search_logs_from_menu(self):
+        query, accepted = QInputDialog.getText(
+            self,
+            "Search Logs",
+            "Optional text filter (searches the last 24 hours):",
+        )
+        if not accepted:
+            return
+        parameters = self._recent_log_menu_scope()
+        if query.strip():
+            parameters["text"] = query.strip()[:256]
+        self._run_observability_action("search_logs", parameters, "LOG SEARCH")
+
+    def _summarize_logs_from_menu(self):
+        self._run_observability_action(
+            "summarize_logs",
+            self._recent_log_menu_scope(),
+            "LOG SUMMARY",
+        )
+
+    def _analyze_system_metrics_from_menu(self):
+        self._run_observability_action(
+            "analyze_system_metrics",
+            {"window_minutes": 60},
+            "SYSTEM ANALYSIS",
+        )
 
     def _request_clear_local_logs(self):
         from core.log_capture import get_default_log_store

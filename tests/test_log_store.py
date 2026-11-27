@@ -142,6 +142,77 @@ class LogStoreTests(unittest.TestCase):
 
         self.assertFalse(database_path.exists())
 
+    def test_saved_search_round_trips_validated_filters(self):
+        parameters = {"severity": "error", "text": "disk full", "limit": 20}
+        self.store.save_saved_search("Disk errors", parameters)
+
+        reopened = self.LogStore(self.store.path)
+        saved = reopened.get_saved_search("Disk errors")
+
+        self.assertEqual(
+            saved["parameters"],
+            {
+                "start_time": None,
+                "end_time": None,
+                "category": None,
+                "severity": "error",
+                "text": "disk full",
+                "limit": 20,
+            },
+        )
+        self.assertEqual([item["name"] for item in reopened.list_saved_searches()], ["Disk errors"])
+
+    def test_saved_search_rejects_duplicate_names_and_unsupported_filters(self):
+        self.store.save_saved_search("Disk errors", {"severity": "error"})
+
+        with self.assertRaisesRegex(ValueError, "already exists"):
+            self.store.save_saved_search("disk errors", {"severity": "info"})
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            self.store.save_saved_search("Unsafe search", {"spl": "delete *"})
+
+        self.assertEqual(self.store.get_saved_search("Disk errors")["parameters"]["severity"], "error")
+        self.assertIsNone(self.store.get_saved_search("Unsafe search"))
+
+    def test_deleting_saved_search_does_not_remove_log_events(self):
+        self.store.add_event(self.make_event(message="keep log"))
+        self.store.save_saved_search("Disk errors", {"severity": "error"})
+
+        self.assertTrue(self.store.delete_saved_search("Disk errors"))
+        self.assertFalse(self.store.delete_saved_search("Disk errors"))
+        self.assertEqual(
+            [
+                event.message
+                for event in self.store.search_events(
+                    start_time=None,
+                    end_time=None,
+                    category=None,
+                    severity=None,
+                    text=None,
+                    limit=10,
+                )
+            ],
+            ["keep log"],
+        )
+
+    def test_metric_sample_count_uses_time_bounds_without_loading_samples(self):
+        now = datetime.now(timezone.utc)
+        for timestamp in (
+            now - timedelta(hours=1),
+            now,
+            now + timedelta(hours=1),
+        ):
+            self.store.add_system_metric_sample(
+                timestamp=timestamp,
+                metrics={"cpu_percent": 20},
+            )
+
+        count = self.store.count_system_metric_samples(
+            start_time=now - timedelta(minutes=1),
+            end_time=now,
+        )
+
+        self.assertEqual(count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

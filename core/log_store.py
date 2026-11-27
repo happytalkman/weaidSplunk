@@ -73,6 +73,12 @@ class LogStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_system_metric_samples_timestamp
                     ON system_metric_samples(timestamp);
+                CREATE TABLE IF NOT EXISTS saved_log_searches (
+                    name TEXT PRIMARY KEY COLLATE NOCASE,
+                    parameters TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -261,6 +267,31 @@ class LogStore:
             for row in rows
         ]
 
+    def count_system_metric_samples(
+        self,
+        *,
+        start_time: datetime | None,
+        end_time: datetime | None,
+    ) -> int:
+        if start_time and end_time and self._normalize_time(start_time) > self._normalize_time(end_time):
+            raise ValueError("start_time must not be after end_time.")
+
+        clauses = []
+        params: list[Any] = []
+        if start_time is not None:
+            clauses.append("timestamp >= ?")
+            params.append(self._timestamp(start_time))
+        if end_time is not None:
+            clauses.append("timestamp <= ?")
+            params.append(self._timestamp(end_time))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connection() as connection:
+            row = connection.execute(
+                f"SELECT COUNT(*) AS total FROM system_metric_samples {where}",
+                params,
+            ).fetchone()
+        return int(row["total"])
+
     def search_events(
         self,
         *,
@@ -419,6 +450,96 @@ class LogStore:
         counts = {"pending": 0, "failed": 0, "forwarded": 0}
         counts.update({row["status"]: row["total"] for row in rows})
         return counts
+
+    @staticmethod
+    def _saved_search_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "name": row["name"],
+            "parameters": json.loads(row["parameters"]),
+            "created_at": datetime.fromisoformat(row["created_at"]),
+            "updated_at": datetime.fromisoformat(row["updated_at"]),
+        }
+
+    def save_saved_search(
+        self,
+        name: str,
+        parameters: Mapping[str, object],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        from core.log_analytics import parse_filters
+
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+            raise ValueError("name must contain 1 to 80 characters.")
+        if not isinstance(parameters, Mapping):
+            raise ValueError("parameters must be an object.")
+        allowed_parameters = {
+            "start_time", "end_time", "category", "severity", "text", "limit",
+        }
+        if set(parameters) - allowed_parameters:
+            raise ValueError("parameters contain an unsupported filter.")
+
+        filters, limit = parse_filters(parameters, default_limit=50)
+        normalized_parameters = {**filters.as_scope(), "limit": limit}
+        timestamp = self._timestamp(now or datetime.now(timezone.utc))
+        try:
+            serialized_parameters = json.dumps(
+                normalized_parameters,
+                ensure_ascii=False,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError("parameters must contain only supported search filters.") from exc
+
+        with self._connection() as connection:
+            try:
+                connection.execute(
+                    """
+                    INSERT INTO saved_log_searches
+                        (name, parameters, created_at, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (name.strip(), serialized_parameters, timestamp, timestamp),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError(f"saved search '{name.strip()}' already exists.") from exc
+
+    def get_saved_search(self, name: str) -> dict[str, Any] | None:
+        if not isinstance(name, str) or not name.strip():
+            return None
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT name, parameters, created_at, updated_at "
+                "FROM saved_log_searches WHERE name = ?",
+                (name.strip(),),
+            ).fetchone()
+        return self._saved_search_from_row(row) if row is not None else None
+
+    def list_saved_searches(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit must be an integer between 1 and 100.")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT name, parameters, created_at, updated_at
+                FROM saved_log_searches
+                ORDER BY name COLLATE NOCASE
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [self._saved_search_from_row(row) for row in rows]
+
+    def delete_saved_search(self, name: str) -> bool:
+        if not isinstance(name, str) or not name.strip():
+            return False
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM saved_log_searches WHERE name = ?",
+                (name.strip(),),
+            )
+            return cursor.rowcount == 1
 
     def clear_events(self) -> int:
         with self._connection() as connection:

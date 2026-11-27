@@ -66,7 +66,8 @@ It's not just an assistant — it's an extension of your digital life.
 | 📋 Clipboard Intelligence | Copy any text → floating panel with Translate / Summarise / Explain / Fix |
 | 🪪 Assistant Customization | Change the assistant name, your name, voice, and colour from the UI — takes effect immediately |
 | 📊 Local Log Analysis | Search and summarize conversation, tool, system-status and monitor events; inspect recent local evidence and retention |
-| 🔗 Optional Splunk | Search a configured Splunk index alongside local logs; explicitly opt in to forwarding new events |
+| 🔗 Splunk Console | Dedicated local-first workspace for overview, bounded log search, saved searches, system-health forecasts, and optional Splunk forwarding |
+| 🎙️ Voice Saved Searches | Save, list, and run named log searches by voice using the same validated filters as the console |
 
 ---
 
@@ -166,16 +167,31 @@ state. It does not delete or change events already sent to remote Splunk.
 
 Metric history stays on-device and is **not forwarded to Splunk**. The optional
 Splunk connector continues to search and forward activity events under its
-existing explicit opt-in behavior. The **⚙ → LOCAL LOGS** panel shows recent
-activity, aggregate counts, retention, and pending/failed forwarding status.
+existing explicit opt-in behavior. The always-visible **OBSERVABILITY / SPLUNK**
+sidebar now has a prominent **SPLUNK CONSOLE** button. Its **OVERVIEW** tab
+shows local event and metric counts, saved-search count, optional REST/HEC
+configuration state, and forwarding queue status. **SEARCH** supports bounded
+time, category, severity, and text filters. Save searches for later from the
+console; **SAVED SEARCHES** lists, runs, or deletes them (deletion requires an
+on-screen confirmation). **SYSTEM HEALTH / ALERTS** opens local threshold and
+trend forecasts. The original **RECENT LOGS**, **SEARCH LOGS**, **LOG SUMMARY**,
+**CPU / MEMORY TRENDS**, and **SPLUNK SETTINGS** shortcuts remain available.
+
+Voice commands can search or summarize logs, analyze system trends, and
+**list, save, or run saved searches**. Saved searches use the same validated
+filters and local-first search as the screen. JARVIS does not execute arbitrary
+SPL or SQL, expose credentials, or perform automatic external remediation.
 Metric aggregation and forecasts run locally; a voice analysis request sends
 only the bounded summary through the existing Gemini Live service for spoken
-interpretation. Raw metric samples are not sent to the model.
+interpretation. Raw metric samples are not sent to the model. The console
+reports the available JARVIS sources; it does not collect arbitrary operating
+system or network-device logs.
 
 Splunk is optional. Configure the REST management URL, HEC event endpoint, and
-index under **⚙ → PLUGIN / SPLUNK SETTINGS**. Credentials are not stored in the
-app's configuration file: set the named environment variable before launching
-JARVIS, with a JSON value containing separate REST and HEC tokens:
+index under **OBSERVABILITY / SPLUNK → SPLUNK SETTINGS** or from the console.
+Credentials are
+not stored in the app's configuration file: set the named environment variable
+before launching JARVIS, with a JSON value containing separate REST and HEC tokens:
 
 ```json
 {"search_token":"<Splunk REST token>","hec_token":"<Splunk HEC token>"}
@@ -257,6 +273,12 @@ python main.py
 `setup.py` only ever installs what your operating system needs — the Windows-only libraries are skipped automatically on macOS and Linux (and vice-versa). Prefer to do it by hand? `pip install -r requirements.txt` works too.
 
 > ⚠️ **Installation Note:** If you hit a `ModuleNotFoundError` for an OS-specific package, install it with `pip install <module_name>`. The optional **wake word** engine is *not* installed here — grab it in one click from **⚙ → WAKE WORD** inside the app.
+
+The dashboard normally uses a random pairing key that expires after 10 minutes.
+For fixed-PIN, localhost-only access, place exactly six digits in the ignored
+`config/dashboard_pin.txt` file. When present, JARVIS binds the dashboard only
+to `127.0.0.1` and skips firewall setup; phone/LAN pairing is disabled. Remove
+the file to restore expiring remote pairing.
 
 ---
 

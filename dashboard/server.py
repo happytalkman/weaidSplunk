@@ -1,9 +1,8 @@
 """
 dashboard/server.py — JARVIS Local HTTP Dashboard
 
-Plain HTTP on port 8000 (no SSL warnings, no firewall issues).
-Security at the application layer: AES-256-CBC with session-key-derived key.
-CryptoJS is auto-downloaded once and served locally — no CDN needed after that.
+The optional dashboard PIN config enables localhost-only access; otherwise the
+dashboard uses expiring random keys for remote pairing. CryptoJS is cached locally.
 
 Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 """
@@ -11,6 +10,7 @@ Install deps:  pip install fastapi "uvicorn[standard]" cryptography
 import asyncio
 import base64
 import hashlib
+import hmac
 import re
 import secrets
 import socket
@@ -65,6 +65,18 @@ def _get_gemini_key() -> str | None:
             return _json.load(f).get("gemini_api_key")
     except Exception:
         return None
+
+
+def _load_fixed_pin(path: Path | None = None) -> str | None:
+    pin_path = path or (BASE_DIR / "config" / "dashboard_pin.txt")
+    try:
+        pin = pin_path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"\d{6}", pin):
+        raise ValueError("config/dashboard_pin.txt must contain exactly six digits.")
+    return pin
+
 
 _KEY_CHARS = [c for c in (string.ascii_uppercase + string.digits)
               if c not in ('O', 'I', 'L', '0', '1')]
@@ -369,7 +381,9 @@ def _read(name: str) -> str:
 class DashboardServer:
 
     def __init__(self):
-        self._ip                          = _local_ip()
+        self._fixed_pin                   = _load_fixed_pin()
+        self._bind_host                   = "127.0.0.1" if self._fixed_pin else "0.0.0.0"
+        self._ip                          = "127.0.0.1" if self._fixed_pin else _local_ip()
         self._tokens: set[str]            = set()
         self._token_keys: dict[str, str]  = {}   # auth_token → session_key
         self._aes_cache:  dict[str, bytes]= {}   # session_key → AES bytes
@@ -386,14 +400,25 @@ class DashboardServer:
         self._app_html                    = _read("app.html")
         self.app                          = self._build_app()
 
-    # ── one-time key management ───────────────────────────────────────────
+    # ── dashboard key management ──────────────────────────────────────────
 
     def new_key(self, expiry_secs: int = 600) -> str:
+        if self._fixed_pin:
+            return self._fixed_pin
         now = time.time()
         self._pending_keys = {k: v for k, v in self._pending_keys.items() if v > now}
         key = ''.join(secrets.choice(_KEY_CHARS) for _ in range(6))
         self._pending_keys[key] = now + expiry_secs
         return key
+
+    def _validate_login_key(self, key: str) -> bool:
+        if self._fixed_pin:
+            return hmac.compare_digest(key, self._fixed_pin)
+        now = time.time()
+        if key in self._pending_keys and self._pending_keys[key] > now:
+            del self._pending_keys[key]
+            return True
+        return False
 
     @staticmethod
     def _ssl_enabled() -> bool:
@@ -482,9 +507,7 @@ class DashboardServer:
         async def login(req: Request):
             body    = await req.json()
             entered = str(body.get("pin", "")).strip().upper()
-            now     = time.time()
-            if entered in self._pending_keys and self._pending_keys[entered] > now:
-                del self._pending_keys[entered]          # one-time use
+            if self._validate_login_key(entered):
                 tok = secrets.token_urlsafe(32)
                 self._tokens.add(tok)
                 self._token_keys[tok] = entered
@@ -501,9 +524,8 @@ class DashboardServer:
 
         @app.get("/auto-login")
         async def auto_login(key: str = ""):
-            """QR code target — validates one-time key, creates session, redirects phone."""
-            now = time.time()
-            if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
+            """QR code target — validates a pairing key and creates a session."""
+            if not key or not self._validate_login_key(key):
                 return HTMLResponse("""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
 <style>
@@ -758,9 +780,10 @@ class DashboardServer:
         User types IP:8001 → Chrome tries https → self-signed cert warning → accept once → done."""
         ssl_key  = BASE_DIR / "config" / "certs" / "jarvis.key"
         ssl_cert = BASE_DIR / "config" / "certs" / "jarvis.crt"
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
+        if self._bind_host != "127.0.0.1":
+            asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT + 1)
         cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT + 1, log_level="warning",
+            self.app, host=self._bind_host, port=PORT + 1, log_level="warning",
             ssl_keyfile=str(ssl_key), ssl_certfile=str(ssl_cert),
         )
         print(f"[Dashboard] Manual entry:  {self._ip}:{PORT + 1}  (type in browser, accept cert once)")
@@ -772,9 +795,8 @@ class DashboardServer:
             print("[Dashboard] Run:  pip install fastapi 'uvicorn[standard]' cryptography")
             return
 
-        # Firewall setup runs in a thread — uvicorn starts immediately,
-        # no waiting for UAC dialogs or subprocess timeouts.
-        asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
+        if self._bind_host != "127.0.0.1":
+            asyncio.get_event_loop().run_in_executor(None, _ensure_network_access, PORT)
 
         use_ssl  = self._ssl_enabled()
         ssl_key  = BASE_DIR / "config" / "certs" / "jarvis.key"
@@ -784,7 +806,7 @@ class DashboardServer:
             asyncio.create_task(self._serve_alias())
 
         cfg = uvicorn.Config(
-            self.app, host="0.0.0.0", port=PORT, log_level="warning",
+            self.app, host=self._bind_host, port=PORT, log_level="warning",
             **({"ssl_keyfile": str(ssl_key), "ssl_certfile": str(ssl_cert)} if use_ssl else {}),
         )
 
