@@ -1,9 +1,11 @@
-# ⚙️ MARK LIII (53)
+# ⚙️ MARK LIII (53) — JARVIS + Splunk Observability
 ### The Ultimate Cross-Platform Personal AI Assistant — By FatihMakes
 
 > 📺 **[Watch the full setup video on YouTube](https://www.youtube.com/@FatihMakes)**
 
-A real-time voice AI that can hear, see, understand, and control your computer — on any OS. Supports Windows, macOS, and Linux. Built on the Gemini Live API for native audio streaming, delivering zero subscriptions and total digital autonomy.
+A real-time voice AI that can hear, see, understand, and control your computer — on any OS. Supports Windows, macOS, and Linux. Built on the Gemini Live API for native audio streaming. This repository adds a **local-first observability console** with optional Splunk search and event forwarding; it is not a full Splunk Enterprise replacement.
+
+> **Product requirements:** [JARVIS Local-First Observability and Splunk PRD](docs/PRD.md) describes the shipped scope, safety boundaries, data lifecycle, requirements, and known gaps.
 
 ---
 
@@ -147,64 +149,101 @@ The token is now issued by the interface. Shutdown, restart and WiFi put a banne
 
 > The split between the two mechanisms is about reversibility, not about how alarming a word sounds. Anything undoable is done at once; only the genuinely irreversible asks. An assistant that checks with you before turning the volume down is one you stop talking to.
 
-### 📊 Local log analysis and optional Splunk
+### 📊 Local-first observability and optional Splunk
 
-JARVIS stores structured summaries and metadata for voice sessions, tool
-execution, requested system-status snapshots, and background-monitor results in
-a local SQLite database. While its system-monitor task is running, it also
-samples CPU, RAM, GPU, and CPU temperature every **10 seconds** into a separate
-local metric history. Ask JARVIS to search or summarize activity logs, or ask
-about recent system load, trends, and likely threshold crossings. The content
-panel shows the analysis window, recorded samples, and forecast limitations.
-Forecasts use a linear trend only when at least 12 samples span one minute, and
-are limited to the next hour; they are estimates, not guarantees. JARVIS does
-not collect raw OS event logs or process command lines.
+The JARVIS observability feature is designed to work **without a Splunk server**.
+Local events, metric history, search, summaries, saved searches, and forecasts
+remain available on-device. Splunk is an optional adapter for searching an
+existing index and forwarding new activity events after an explicit opt-in.
+This is a focused JARVIS observability experience—not a general-purpose SIEM or
+a clone of every Splunk Enterprise feature.
 
-Local events and metric samples are retained for **30 days** and older records
-are pruned on startup and daily. **CLEAR LOCAL** asks for an on-screen
-confirmation and removes local events, metric history, and unsent forwarding
-state. It does not delete or change events already sent to remote Splunk.
+#### Data available to analyze
 
-Metric history stays on-device and is **not forwarded to Splunk**. The optional
-Splunk connector continues to search and forward activity events under its
-existing explicit opt-in behavior. The always-visible **OBSERVABILITY / SPLUNK**
-sidebar now has a prominent **SPLUNK CONSOLE** button. Its **OVERVIEW** tab
-shows local event and metric counts, saved-search count, optional REST/HEC
-configuration state, and forwarding queue status. **SEARCH** supports bounded
-time, category, severity, and text filters. Save searches for later from the
-console; **SAVED SEARCHES** lists, runs, or deletes them (deletion requires an
-on-screen confirmation). **SYSTEM HEALTH / ALERTS** opens local threshold and
-trend forecasts. The original **RECENT LOGS**, **SEARCH LOGS**, **LOG SUMMARY**,
-**CPU / MEMORY TRENDS**, and **SPLUNK SETTINGS** shortcuts remain available.
+| Source | Captured data | Retention / destination |
+|---|---|---|
+| Conversation | Session summaries and optional session ID; not raw audio or full transcripts | Local SQLite, 30 days |
+| Tool execution | Tool name, outcome, duration | Local SQLite, 30 days |
+| System status | Requested status snapshot and metadata | Local SQLite; an activity snapshot can be forwarded if forwarding is enabled |
+| Background monitor | Topic, action, and outcome | Local SQLite, 30 days |
+| Resource history | CPU, RAM, GPU, CPU temperature about every 10 seconds while the existing monitor is active | Separate local time-series table; never HEC-forwarded |
 
-Voice commands can search or summarize logs, analyze system trends, and
-**list, save, or run saved searches**. Saved searches use the same validated
-filters and local-first search as the screen. JARVIS does not execute arbitrary
-SPL or SQL, expose credentials, or perform automatic external remediation.
-Metric aggregation and forecasts run locally; a voice analysis request sends
-only the bounded summary through the existing Gemini Live service for spoken
-interpretation. Raw metric samples are not sent to the model. The console
-reports the available JARVIS sources; it does not collect arbitrary operating
-system or network-device logs.
+The store is `memory/logs.sqlite3`. Records older than **30 days** are pruned on
+startup and daily. **CLEAR LOCAL** requires an on-screen confirmation; it removes
+local events, metric samples, and unsent forwarding state. It does not delete
+already-forwarded remote events or saved-search definitions.
 
-Splunk is optional. Configure the REST management URL, HEC event endpoint, and
-index under **OBSERVABILITY / SPLUNK → SPLUNK SETTINGS** or from the console.
-Credentials are
-not stored in the app's configuration file: set the named environment variable
-before launching JARVIS, with a JSON value containing separate REST and HEC tokens:
+#### Console and search
+
+Use the always-visible **OBSERVABILITY / SPLUNK → SPLUNK CONSOLE** button.
+
+| Console area | What it shows or does |
+|---|---|
+| **OVERVIEW** | Local event and metric counts for the last 24 hours, saved-search count, REST/HEC endpoint configuration state, forwarding toggle, and pending/failed/forwarded queue counts |
+| **SEARCH** | Time range (15 minutes, 1 hour, 24 hours, 7 days), category, severity, and optional text filters; runs a search or saves the current criteria |
+| **SAVED SEARCHES** | Lists and runs saved filters; deletion asks for confirmation |
+| **SYSTEM HEALTH / ALERTS** | Opens local system trend, threshold, and cautious forecast analysis |
+
+Searchable event categories are `conversation`, `tool`, `system`, and `monitor`;
+severities are `info` and `error`. Search text is limited to 256 characters.
+The screen requests at most 50 events; the voice search accepts a validated
+limit from 1 to 200 (default 50). Saved searches store only these bounded
+filters—no arbitrary query language is evaluated. Saved-search names are
+1–80 characters and case-insensitive duplicates are rejected.
+
+Voice tools include `search_logs`, `summarize_logs`,
+`analyze_system_metrics`, and `manage_saved_searches`. The last supports
+**list**, **save**, and **run**; it does not delete searches or change Splunk
+settings. Search results and analysis are also shown in the content panel, so
+the spoken interpretation can be checked against its time range and evidence.
+
+#### Trends, thresholds, and forecast limits
+
+System analysis accepts a **5–1,440 minute** history window. Its current built-in
+thresholds are CPU **90%**, RAM **90%**, CPU temperature **85°C**, and GPU
+**95%**. Thresholds are not user-configurable in the current console.
+
+The forecast uses a linear fit only when the metric has at least **12 samples**
+spanning at least **one minute**, the fit meets its quality threshold, and the
+trend is rising. It only estimates threshold crossings within the next **60
+minutes** and reports a confidence level. It is not a guarantee or a substitute
+for an operating-system alert. Metric aggregation runs locally; voice analysis
+passes a bounded summary to the existing Gemini Live conversation. Raw metric
+sample rows are not sent to the model.
+
+#### Optional Splunk connection
+
+Set the REST management URL, HEC event endpoint, index, and forwarding toggle
+under **SPLUNK SETTINGS**. The default index is `main`; forwarding is **off by
+default**. The credential reference defaults to
+`env:JARVIS_SPLUNK_CREDENTIALS`. Set that environment variable before launching
+JARVIS with separate tokens:
 
 ```json
 {"search_token":"<Splunk REST token>","hec_token":"<Splunk HEC token>"}
 ```
 
-The credential reference uses the `env:VARIABLE_NAME` form (default:
-`env:JARVIS_SPLUNK_CREDENTIALS`). Searches include both local and Splunk results
-when the connection is configured; if Splunk is unavailable, the response
-retains local results and displays a partial-results warning. Event forwarding
-is **off by default**; enable the forwarding toggle and save to send only new
-events. Existing local events are never backfilled. The app keeps its local
-copy after forwarding. A live Splunk connection has not been validated because
-no Splunk server is configured in this environment.
+Tokens are not saved in the app configuration. Use HTTPS for non-local
+endpoints; credentials in URLs, URL query strings, and fragments are rejected.
+**Current configuration requires both REST and HEC endpoint URLs when either
+one is configured.** REST-only and HEC-only setup are not independently
+supported yet.
+
+Configured searches query local data and the existing Splunk index. Remote
+events are source-labelled; if Splunk is unavailable, JARVIS keeps local
+results and reports a partial-results warning. When forwarding is enabled, only
+new activity events enter the queue—there is no backfill. The queue checks
+about every 15 seconds, sends batches of up to 100, and retries transient
+failures up to five times. Local copies remain after delivery. Metric history
+is never forwarded, but a requested system-status **activity snapshot** may be
+included in forwarding; review the snapshot metadata before enabling it.
+
+The console shows whether endpoints are configured, not whether they are
+reachable. No live Splunk server is configured in this environment, so
+production authentication, indexing, and end-to-end forwarding remain
+unverified. Arbitrary OS/network-device log ingestion, custom SPL/SQL,
+field-extraction rules, data models/lookups, RBAC, scheduled reports, and
+automated remediation are outside the current implementation.
 
 ### 🎧 It finally asks which microphone
 
@@ -264,8 +303,8 @@ It is held in memory only, deliberately: writing it to disk would make a fresh l
 ## ⚡ Quick Start
 
 ```bash
-git clone https://github.com/FatihMakes/Mark-LIII.git
-cd Mark-LIII
+git clone https://github.com/happytalkman/weaidSplunk.git
+cd weaidSplunk
 python setup.py        # installs deps for YOUR OS + the browser automation engine
 python main.py
 ```
@@ -298,10 +337,12 @@ the file to restore expiring remote pairing.
 ## 🗂️ Project Structure
 
 ```
-Mark LIII/
+weaidSplunk/
 ├── main.py                   # Core loop — Gemini Live session, audio I/O, wake/sleep state, tool dispatch
 ├── ui.py                     # PyQt6 HUD — reactive waveform, log panel, settings drawer, plugin manager, camera feed
 ├── setup.py                  # OS-aware installer (skips wrong-OS dependencies)
+├── docs/
+│   └── PRD.md                # Current local-first observability and optional Splunk requirements
 ├── plugins/
 │   ├── _template.py          # Copy this to write a new plugin — one file, drop in, done
 │   └── ...                   # Drop-in skills (each self-describes via a PLUGIN dict + run())
@@ -312,6 +353,10 @@ Mark LIII/
 │   ├── proactive.py          # Proactive 2.0 — time/context/rotation-aware check-ins
 │   ├── reminder.py           # OS-native scheduled notifications
 │   ├── system_monitor.py     # CPU / RAM / GPU / temperature telemetry
+│   ├── search_logs.py        # Bounded local-first event search with optional Splunk results
+│   ├── summarize_logs.py     # Event aggregation over the same validated filters
+│   ├── analyze_system_metrics.py # Local metric trends and cautious threshold forecasts
+│   ├── manage_saved_searches.py  # Voice list/save/run for persisted log filters
 │   ├── computer_settings.py  # Volume, brightness, WiFi, power (per-OS)
 │   ├── computer_control.py   # Keyboard shortcuts, mouse, window management
 │   ├── open_app.py           # Application launcher (per-OS name map)
@@ -329,9 +374,16 @@ Mark LIII/
 ├── memory/
 │   ├── memory_manager.py     # Load/save long_term.json — sessions, monitors, identity
 │   ├── config_manager.py     # api_keys.json access — key, OS, name, voice, colour, toggles
+│   ├── logs.sqlite3          # Local activity and metric store (created at runtime; do not commit)
 │   └── long_term.json        # Persistent store: identity, preferences, projects, sessions, monitors
 ├── core/
 │   ├── prompt.txt            # Assistant personality and tool-routing rules
+│   ├── log_store.py          # SQLite activity events, metric samples, forwarding state, saved searches
+│   ├── log_capture.py        # Structured activity and resource-metric capture
+│   ├── log_analytics.py      # Allow-listed search-filter validation
+│   ├── log_ui.py             # Recent-log reports, local retention, clear confirmation
+│   ├── system_analytics.py   # Local system summaries, threshold checks, linear forecasts
+│   ├── splunk_client.py      # Optional REST search, HEC delivery, and bounded retry processing
 │   ├── undo.py               # One shared undo stack — actions register how to reverse themselves
 │   ├── confirm.py            # Irreversible-action gate — the token is issued by the UI, not the model
 │   ├── audio_devices.py      # Microphone / speaker list — filtered, measured, resolved by name
